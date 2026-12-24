@@ -15,13 +15,17 @@ import asyncio
 import json
 import mimetypes
 import os
-import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from chatsync.signal_source import (
+    SIGNAL_SOURCE_CANDIDATES,
+    detect_media_type,
+    detect_signal_source,
+)
 from common import (
     MEDIA_DIR,
     OUTPUT_FILE,
@@ -421,17 +425,6 @@ def run_whatsapp(args) -> None:
 
 # ─── Signal helpers ──────────────────────────────────────────────────────────
 
-def detect_media_type(filename: str) -> str:
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext in ("png", "jpg", "jpeg", "gif", "tif", "tiff", "webp"):
-        return "photo"
-    elif ext in ("m4a", "aac", "ogg", "oga", "mp3", "wav"):
-        return "voice"
-    elif ext in ("mp4", "mov", "avi", "mkv"):
-        return "video"
-    return "document"
-
-
 def load_signal_export(chat_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[int, str]]:
     data_json = chat_dir / "data.json"
     if not data_json.exists():
@@ -510,21 +503,6 @@ def load_signal_export(chat_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[int, 
         participants[sid] = name
 
     return messages, participants
-
-
-SIGNAL_SOURCE_CANDIDATES = [
-    Path.home() / ".config" / "Signal",                                               # standard deb/apt
-    Path.home() / ".var" / "app" / "org.signal.Signal" / "config" / "Signal",        # flatpak
-    Path.home() / "snap" / "signal-desktop" / "current" / ".config" / "Signal",      # snap
-    Path.home() / "Library" / "Application Support" / "Signal",                       # macOS
-]
-
-
-def detect_signal_source() -> Optional[Path]:
-    for candidate in SIGNAL_SOURCE_CANDIDATES:
-        if (candidate / "config.json").exists():
-            return candidate
-    return None
 
 
 def run_sigexport(export_dir: Path, source: Optional[str] = None) -> None:

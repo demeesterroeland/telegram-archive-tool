@@ -1,0 +1,3 @@
+{"date": "2026-12-23T00:30:00.000000", "sender": "Alice", "body": "Hello  ", "quote": "", "sticker": null, "reactions": [["Me", "👍"]], "attachments": [], "deleted": false}
+{"date": "2026-12-23T00:30:00.000000", "sender": "Alice", "body": "Listen  ", "quote": "\n\n> Hi there\n\n", "sticker": null, "reactions": [], "attachments": [{"name": "gone.jpg", "path": "media/gone.jpg"}, {"name": "voice note.m4a", "path": "media/voice%20note.m4a"}], "deleted": false}
+{"date": "2026-12-23T09:15:00.000000", "sender": "Me", "body": "  ", "quote": "", "sticker": {"id": "1", "packId": "p", "packKey": "k", "emoji": "🎉", "extension": null}, "reactions": [], "attachments": [], "deleted": false}

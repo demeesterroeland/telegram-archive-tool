@@ -1,0 +1,128 @@
+"""Signal adapter: run signal-export for selected chats and parse its data.json."""
+
+import json
+import subprocess
+import sys
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from chatsync.store import Message, to_local
+
+SIGNAL_SOURCE_CANDIDATES = [
+    Path.home() / ".config" / "Signal",                                               # standard deb/apt
+    Path.home() / ".var" / "app" / "org.signal.Signal" / "config" / "Signal",        # flatpak
+    Path.home() / "snap" / "signal-desktop" / "current" / ".config" / "Signal",      # snap
+    Path.home() / "Library" / "Application Support" / "Signal",                       # macOS
+]
+
+
+class SignalExportError(Exception):
+    pass
+
+
+def detect_signal_source() -> Optional[Path]:
+    for candidate in SIGNAL_SOURCE_CANDIDATES:
+        if (candidate / "config.json").exists():
+            return candidate
+    return None
+
+
+def detect_media_type(filename: str) -> str:
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext in ("png", "jpg", "jpeg", "gif", "tif", "tiff", "webp"):
+        return "photo"
+    elif ext in ("m4a", "aac", "ogg", "oga", "mp3", "wav"):
+        return "voice"
+    elif ext in ("mp4", "mov", "avi", "mkv"):
+        return "video"
+    return "document"
+
+
+def run_sigexport_for(chats: list[str], dest: Path, start: Optional[datetime],
+                      source: Optional[Path]) -> None:
+    """Export the named chats into dest, which must not exist yet.
+
+    chats are contact or group names as `sigexport --list-chats` prints them.
+    """
+    # Without --overwrite sigexport leaves an existing folder alone and exits 0,
+    # which would look like a successful export.
+    if dest.exists():
+        raise SignalExportError(f"export folder already exists: {dest}")
+    cmd = [sys.executable, "-m", "sigexport", str(dest),
+           "--chats", ",".join(chats), "--no-html", "--no-stickers"]
+    if start:
+        cmd += ["--start", start.isoformat()]
+    source = source or detect_signal_source()
+    if source:
+        cmd += ["--source", str(source)]
+    returncode = subprocess.run(cmd, check=False).returncode
+    if returncode != 0:
+        raise SignalExportError(f"sigexport failed (exit {returncode})")
+
+
+def _build_text(raw: dict) -> str:
+    text_parts = []
+    quote = (raw.get("quote") or "").strip()
+    if quote:
+        text_parts.append(f"> {quote}")
+    body = (raw.get("body") or "").strip()
+    if body:
+        text_parts.append(body)
+    sticker = raw.get("sticker")
+    if isinstance(sticker, dict):  # what sigexport writes to data.json
+        sticker = sticker.get("emoji") or "sticker"
+    sticker = (sticker or "").strip()
+    if sticker:
+        text_parts.append(f"[Sticker: {sticker}]")
+    parts = []
+    for r in raw.get("reactions") or []:
+        if isinstance(r, list) and len(r) >= 2:
+            parts.append(f"{r[0]}: {r[1]}")
+        elif isinstance(r, dict) and r.get("name") and r.get("emoji"):
+            parts.append(f'{r["name"]}: {r["emoji"]}')
+    if parts:
+        text_parts.append("(" + ", ".join(parts) + ")")
+    return "\n".join(text_parts)
+
+
+def _first_media(raw: dict, chat_dir: Path) -> Optional[dict]:
+    for att in raw.get("attachments") or []:
+        att_path_str = (att.get("path") or "").replace("%20", " ")
+        if not att_path_str:
+            continue
+        abs_path = chat_dir / att_path_str
+        if not abs_path.exists():
+            continue
+        return {
+            "type": detect_media_type(abs_path.name),
+            "path": str(abs_path),
+            "filename": abs_path.name,
+        }
+    return None
+
+
+def parse_signal_chat(chat_dir: Path) -> list[Message]:
+    """Parse the data.json (one JSON object per line) of one exported chat."""
+    messages = []
+    seen: Counter = Counter()
+    with open(chat_dir / "data.json", "r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            raw = json.loads(line)
+            sender = raw.get("sender") or "Unknown"
+            # Signal has no message id here: tell apart messages that share a
+            # timestamp and sender by their order.
+            n = seen[raw["date"], sender]
+            seen[raw["date"], sender] += 1
+            messages.append(Message(
+                key=f"sig:{raw['date']}|{sender}|{n}",
+                date=to_local(datetime.fromisoformat(raw["date"])),
+                sender=sender,
+                text=_build_text(raw),
+                media=_first_media(raw, chat_dir),
+                status="deleted" if raw.get("deleted") else "active",
+            ))
+    return messages
