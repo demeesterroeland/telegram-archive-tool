@@ -199,3 +199,28 @@ def test_process_media_prints_no_content(tmp_path, capsys, monkeypatch):
     assert "1 transcribed" in out and "1 described" in out
     assert messages[0].media["transcription"] == "SECRET words"
     assert messages[1].media["description"] == "SECRET picture"
+
+
+def test_silent_recording_is_transcribed_only_once(tmp_path, monkeypatch):
+    """The real common cache, with only the models faked."""
+    import common
+
+    runs = []
+    monkeypatch.setattr(common, "detect_language", lambda path, size: "nl")
+    monkeypatch.setattr(common, "transcribe_audio",
+                        lambda path, size, language=None: runs.append(path) or "")
+    monkeypatch.setattr(common, "get_audio_duration", lambda path: 1.0)
+    messages = [msg("k1", media("silent.ogg"))]
+
+    assert process_media(messages, tmp_path, "10", False) == 1
+    assert process_media(messages, tmp_path, "10", False) == 0
+    # A new message with the same file is answered from the cache.
+    again = [msg("k2", media("silent.ogg"))]
+    assert process_media(again, tmp_path, "10", False) == 0
+
+    assert len(runs) == 1
+    assert messages[0].media["transcription"] == ""
+    assert messages[0].media["transcription_model"] == "large-v3-turbo"
+    assert again[0].media["transcription"] == ""
+    cache = json.loads((tmp_path / "transcriptions.json").read_text())
+    assert cache == {"silent.ogg": ""}

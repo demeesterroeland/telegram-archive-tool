@@ -55,7 +55,8 @@ def _transcribe(pending: list[dict], chat_dir: Path, transcription: str) -> int:
         duration = common.get_audio_duration(media["path"])
         if duration:  # 0.0 means ffprobe could not tell
             media["duration"] = duration
-        if not media.get("transcription"):
+        # "" is a result too: a recording without speech.
+        if media.get("transcription") is None:
             continue
         if media["filename"] in cached:
             # The cache does not record which model made the transcript.
@@ -79,7 +80,8 @@ def process_media(messages: list[Message], chat_dir: Path, transcription: str,
     """
     media = [m.media for m in messages if m.media]
     audio = [m for m in media
-             if m["type"] in ("voice", "video") and not m.get("transcription")]
+             if m["type"] in ("voice", "video")
+             and m.get("transcription") is None]
     photos = [m for m in media
               if describe and m["type"] == "photo" and not m.get("description")]
     if not audio and not photos:

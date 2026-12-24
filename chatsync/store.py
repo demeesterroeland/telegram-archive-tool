@@ -120,16 +120,25 @@ def merge(store: ChatStore, fetched: list[Message], window_start: datetime,
         else:
             # Present at the source: an earlier absence-based deletion was wrong.
             old.status, old.status_noticed = "active", None
-            if _without_notes(new.text) != _without_notes(old.text):
-                old.edits.append({"text": old.text, "noticed": now.isoformat()})
+            replaced = bool(old.media and new.media and
+                            old.media["filename"] != new.media["filename"])
+            if replaced or _without_notes(new.text) != _without_notes(old.text):
+                edit = {"text": old.text, "noticed": now.isoformat()}
+                if replaced:
+                    edit["media"] = old.media
+                old.edits.append(edit)
                 old.text = new.text
                 result.edited += 1
             elif new.media or not old.media:
                 # Only a note differs, which is no edit. A failure to fetch
                 # media that is already stored is not worth a note.
                 old.text = new.text
-            # Update, not replace: a fetch has no transcription or description.
-            if new.media:
+            if replaced:
+                # Its transcript and description belong to the earlier file.
+                old.media = new.media
+            elif new.media:
+                # Update, not replace: a fetch has no transcription or
+                # description.
                 old.media = {**(old.media or {}), **new.media}
 
     if fetched:

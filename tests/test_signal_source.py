@@ -12,6 +12,7 @@ from chatsync.signal_source import (
     parse_signal_chat,
     run_sigexport_for,
 )
+from chatsync.store import _without_notes
 
 CHAT_DIR = Path(__file__).parent / "fixtures" / "signal" / "Alice"
 
@@ -45,7 +46,7 @@ def test_parse_builds_keys_and_text():
     # The quote keeps sigexport's own "> " and gets a second one, as today.
     assert [m.text for m in messages] == [
         "Hello\n(Me: 👍)",
-        "> > Hi there\nListen",
+        "> > Hi there\nListen\n[attachment could not be exported]",
         "[Sticker: 🎉]",
     ]
     assert all(m.status == "active" for m in messages)
@@ -152,3 +153,36 @@ def test_sigexport_cannot_wait_for_input_or_hang(monkeypatch, tmp_path):
         run_sigexport_for(["Alice"], tmp_path / "export", None, tmp_path)
     assert seen["stdin"] is subprocess.DEVNULL
     assert seen["timeout"] == 900
+
+
+@pytest.mark.parametrize("attachments, note", [
+    (["a.jpg"], None),
+    (["a.jpg", "b.jpg"], "[+1 more attachment not archived]"),
+    (["a.jpg", "b.jpg", "c.jpg"], "[+2 more attachments not archived]"),
+    ([""], "[attachment could not be exported]"),
+    (["missing.jpg", ""], "[2 attachments could not be exported]"),
+    (["a.jpg", "b.jpg", ""], "[+1 more attachment not archived]\n"
+                             "[attachment could not be exported]"),
+])
+def test_parse_notes_attachments_that_are_not_archived(tmp_path, attachments,
+                                                       note):
+    (tmp_path / "media").mkdir()
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        (tmp_path / "media" / name).write_bytes(b"x")
+    chat = _chat(tmp_path, {
+        "date": "2026-12-23T10:00:00", "sender": "Alice", "body": "see",
+        "attachments": [{"path": f"media/{a}" if a else ""}
+                        for a in attachments]})
+
+    message, = parse_signal_chat(chat)
+
+    assert message.text == ("see" if note is None else f"see\n{note}")
+    # The notes are recognised as such by the merge.
+    assert _without_notes(message.text) == "see"
+
+
+def test_parse_note_alone_when_there_is_no_text(tmp_path):
+    chat = _chat(tmp_path, {"date": "2026-12-23T10:00:00", "sender": "Alice",
+                            "body": "", "attachments": [{"path": ""}]})
+
+    assert parse_signal_chat(chat)[0].text == "[attachment could not be exported]"

@@ -161,3 +161,31 @@ def test_merge_records_a_real_edit_next_to_a_note():
     assert s.messages[0].text == "see\n[media download failed]"
     assert [e["text"] for e in s.messages[0].edits] == [FAILED]
     assert result.edited == 1
+
+
+OLD_VOICE = {"type": "voice", "path": "p/a.ogg", "filename": "a.ogg",
+             "transcription": "old words", "transcription_model": "small",
+             "duration": 3.0, "description": "d"}
+NEW_VOICE = {"type": "voice", "path": "p/b.ogg", "filename": "b.ogg"}
+
+
+def test_merge_replaced_media_starts_clean_and_keeps_the_earlier_one():
+    s = store(msg("k1", media=dict(OLD_VOICE)))
+    result = merge(s, [msg("k1", media=dict(NEW_VOICE))], WINDOW, NOW)
+
+    message = s.messages[0]
+    assert message.media == NEW_VOICE
+    assert message.edits == [{"text": "hi", "noticed": NOW.isoformat(),
+                              "media": OLD_VOICE}]
+    assert result.edited == 1
+
+
+def test_merge_replaced_media_and_text_is_one_edit(tmp_path):
+    s = store(msg("k1", text="a", media=dict(OLD_VOICE)))
+    result = merge(s, [msg("k1", text="b", media=dict(NEW_VOICE))], WINDOW, NOW)
+
+    assert [(e["text"], e["media"]) for e in s.messages[0].edits] == [
+        ("a", OLD_VOICE)]
+    assert result.edited == 1
+    save_store(s, tmp_path / "store.json")
+    assert load_store(tmp_path / "store.json", "signal", "Alice", "alice") == s

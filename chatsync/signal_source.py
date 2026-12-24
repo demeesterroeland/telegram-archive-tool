@@ -104,20 +104,40 @@ def _build_text(raw: dict) -> str:
     return "\n".join(text_parts)
 
 
+def _exported_path(att: dict, chat_dir: Path) -> Optional[Path]:
+    """The file of an attachment, or None if sigexport did not export it."""
+    relative = (att.get("path") or "").replace("%20", " ")
+    if not relative:
+        return None
+    path = chat_dir / relative
+    return path if path.exists() else None
+
+
 def _first_media(raw: dict, chat_dir: Path) -> Optional[dict]:
     for att in raw.get("attachments") or []:
-        att_path_str = (att.get("path") or "").replace("%20", " ")
-        if not att_path_str:
-            continue
-        abs_path = chat_dir / att_path_str
-        if not abs_path.exists():
-            continue
-        return {
-            "type": detect_media_type(abs_path.name),
-            "path": str(abs_path),
-            "filename": abs_path.name,
-        }
+        path = _exported_path(att, chat_dir)
+        if path:
+            return {
+                "type": detect_media_type(path.name),
+                "path": str(path),
+                "filename": path.name,
+            }
     return None
+
+
+def _missing_notes(raw: dict, chat_dir: Path) -> list[str]:
+    """Say which attachments are not archived: a message keeps only one."""
+    attachments = raw.get("attachments") or []
+    exported = sum(1 for a in attachments if _exported_path(a, chat_dir))
+    notes = []
+    extra, failed = exported - 1, len(attachments) - exported
+    if extra > 0:
+        plural = "s" if extra > 1 else ""
+        notes.append(f"[+{extra} more attachment{plural} not archived]")
+    if failed:
+        count = f"{failed} attachments" if failed > 1 else "attachment"
+        notes.append(f"[{count} could not be exported]")
+    return notes
 
 
 def parse_signal_chat(chat_dir: Path) -> list[Message]:
@@ -138,7 +158,8 @@ def parse_signal_chat(chat_dir: Path) -> list[Message]:
                 key=f"sig:{raw['date']}|{sender}|{n}",
                 date=to_local(datetime.fromisoformat(raw["date"])),
                 sender=sender,
-                text=_build_text(raw),
+                text="\n".join(filter(None, [_build_text(raw),
+                                             *_missing_notes(raw, chat_dir)])),
                 media=_first_media(raw, chat_dir),
                 status="deleted" if raw.get("deleted") else "active",
             ))

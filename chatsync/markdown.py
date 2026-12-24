@@ -28,10 +28,14 @@ def _stamp(when: datetime) -> str:
     return to_local(when).strftime("%Y-%m-%d %H:%M")
 
 
+def _url(media: dict) -> str:
+    # An absolute path replaces the root; as_uri percent-encodes spaces.
+    return (_REPO_ROOT / media["path"]).resolve().as_uri()
+
+
 def _media(media: dict) -> tuple[str, str]:
     """Return the part on the message line and the quote below it, if any."""
-    # An absolute path replaces the root; as_uri percent-encodes spaces.
-    url = (_REPO_ROOT / media["path"]).resolve().as_uri()
+    url = _url(media)
     kind = media["type"]
     if kind in ("voice", "video"):
         length = ""
@@ -39,11 +43,13 @@ def _media(media: dict) -> tuple[str, str]:
             minutes, seconds = divmod(int(media["duration"]), 60)
             length = f" {minutes}:{seconds:02d}"
         transcript = "Transcript: not available"
-        if media.get("transcription"):
+        words = media.get("transcription")
+        if words is not None:
+            said = f'"{_escape(words)}"' if words else "(no speech detected)"
             transcript = (
                 "Transcript (automatic, Whisper "
                 f"{media.get('transcription_model', 'unknown')}; the audio is "
-                f'the source): "{_escape(media["transcription"])}"')
+                f"the source): {said}")
         return (f"🎤 voice note{length} ([audio]({url}))",
                 "> " + transcript.replace("\n", "\n> "))
     if kind == "photo":
@@ -55,6 +61,25 @@ def _media(media: dict) -> tuple[str, str]:
     return f"📎 file ([file]({url}))", ""
 
 
+def _earlier(message: Message) -> str:
+    """Return the earlier texts and media of an edited message."""
+    texts, files = [], []
+    following = [e["text"] for e in message.edits[1:]] + [message.text]
+    for edit, next_text in zip(message.edits, following):
+        media = edit.get("media")
+        if media:
+            files.append(f"{media['filename']} ([file]({_url(media)}))")
+        # An edit that only replaced the media has no earlier text to show.
+        if not media or edit["text"] != next_text:
+            texts.append(f'"{_escape(edit["text"])}"')
+    parts = []
+    if texts:
+        parts.append("earlier: " + "; ".join(texts))
+    if files:
+        parts.append("earlier media: " + ", ".join(files))
+    return "; ".join(parts)
+
+
 def _message(message: Message) -> list[str]:
     part, quote = _media(message.media) if message.media else ("", "")
     text = _escape(message.text) if message.text else ""
@@ -63,8 +88,7 @@ def _message(message: Message) -> list[str]:
         noticed = f"_(deleted at source, noticed {_stamp(message.status_noticed)})_"
         body = " ".join(filter(None, (body and f"~~{body}~~", noticed)))
     if message.edits:
-        earlier = "; ".join(f'"{_escape(e["text"])}"' for e in message.edits)
-        body += f" _(edited; earlier: {earlier})_"
+        body += f" _(edited; {_earlier(message)})_"
     head = f"**[{to_local(message.date):%H:%M}] {message.sender}:** "
     line = head + body.replace("\n", "\n  ")
     return [line, quote] if quote else [line]

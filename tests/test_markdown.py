@@ -154,3 +154,37 @@ def test_write_chat_creates_dirs_and_leaves_no_tmp(tmp_path):
     assert out.read_bytes() == render_chat(
         store, "Alice", now, tmp_path).encode("utf-8")
     assert list(out.parent.iterdir()) == [out]
+
+
+def test_render_earlier_media_without_repeating_the_same_text(tmp_path):
+    earlier = {"type": "photo", "path": str(tmp_path / "a.jpg"),
+               "filename": "a.jpg"}
+    message = msg("look", edits=[{"text": "look", "noticed": "x",
+                                  "media": earlier}])
+
+    line = body(tmp_path, message)
+
+    assert (f"_(edited; earlier media: a.jpg ([file]({(tmp_path / 'a.jpg').as_uri()})))_"
+            in line)
+    assert 'earlier: "look"' not in line
+
+
+def test_render_earlier_text_and_media(tmp_path):
+    earlier = {"type": "photo", "path": str(tmp_path / "a.jpg"),
+               "filename": "a.jpg"}
+    message = msg("new", edits=[
+        {"text": "first", "noticed": "x"},
+        {"text": "second", "noticed": "y", "media": earlier}])
+
+    assert ('_(edited; earlier: "first"; "second"; earlier media: a.jpg'
+            in body(tmp_path, message))
+
+
+def test_render_silent_voice_note_says_no_speech(tmp_path):
+    media = {"type": "voice", "path": str(tmp_path / "a.ogg"),
+             "filename": "a.ogg", "transcription": "",
+             "transcription_model": "large-v3-turbo"}
+
+    assert ("\n> Transcript (automatic, Whisper large-v3-turbo; the audio is "
+            "the source): (no speech detected)\n"
+            in body(tmp_path, msg("", media=media)))

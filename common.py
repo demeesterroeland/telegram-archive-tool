@@ -381,7 +381,8 @@ def transcribe_media(messages: List[Dict[str, Any]], output_dir: str, config: Di
                 except Exception:
                     pass
 
-            if m["transcription"]:
+            # "" is cached too, or a silent recording is redone every run.
+            if m["transcription"] is not None:
                 existing_transcriptions[m["filename"]] = m["transcription"]
                 preview = m["transcription"][:100] + ("..." if len(m["transcription"]) > 100 else "")
                 print(f"  → {preview}")
