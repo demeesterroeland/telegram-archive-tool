@@ -299,6 +299,27 @@ def test_config_missing_or_invalid(tmp_path, capsys):
     assert "cannot read config" in capsys.readouterr().err
 
 
+def test_config_error_notifies_without_details(tmp_path, sandbox):
+    assert cli.main(["--config", str(tmp_path / "nope.toml")]) == 1
+    assert sandbox == ["config error"]
+
+
+@pytest.mark.parametrize("broken", ["lock", "report"])
+def test_unexpected_error_notifies_without_details(
+        tmp_path, monkeypatch, sandbox, broken):
+    _fake_fetchers(monkeypatch)
+    config = str(_config_file(tmp_path))
+    if broken == "lock":
+        (tmp_path / "archive").write_text("not a folder")
+    else:
+        (tmp_path / "private" / "sync-log.md").mkdir(parents=True)
+
+    with pytest.raises(OSError):
+        cli.main(["--config", config])
+
+    assert sandbox == ["sync failed"]
+
+
 def test_notify_tolerates_missing_notify_send(monkeypatch):
     monkeypatch.setattr(cli, "notify", NOTIFY)
     monkeypatch.setattr(subprocess, "run", _raise(FileNotFoundError()))

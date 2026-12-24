@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Optional
 
 from chatsync import runner
-from chatsync.config import ChatConfig, ConfigError, load_sync_config
+from chatsync.config import (ChatConfig, ConfigError, SyncConfig,
+                             load_sync_config)
 from chatsync.signal_source import (
     SignalExportError,
     parse_signal_chat,
@@ -170,8 +171,19 @@ def main(argv: list[str]) -> int:
         cfg = load_sync_config(Path(args.config).expanduser())
     except ConfigError as e:
         print(f"Error: {e}", file=sys.stderr)
+        notify("config error")
         return 1
 
+    try:
+        return _sync(cfg)
+    except Exception:
+        # Without the details: a notification can show on a locked screen.
+        notify("sync failed")
+        raise
+
+
+def _sync(cfg: SyncConfig) -> int:
+    """Sync under the lock and append the run report."""
     runner.ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
     with open(runner.ARCHIVE_DIR / ".sync.lock", "a") as lock:
         try:

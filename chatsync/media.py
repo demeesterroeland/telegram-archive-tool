@@ -1,8 +1,7 @@
 """Transcribe voice and video notes and describe photos of synced messages.
 
 common loads Whisper and torch, so it is imported only when there is work for
-it: a sync of text messages stays light. That also keeps common the only place
-that lists the transcription methods.
+it: a sync of text messages stays light.
 """
 
 import io

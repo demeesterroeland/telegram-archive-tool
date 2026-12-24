@@ -8,6 +8,12 @@ from typing import Literal, Optional
 
 PLATFORMS = ("signal", "telegram")
 SLUG_RE = re.compile(r"[a-z0-9-]+")
+# The keys and names of common.TRANSCRIPTION_METHODS. Listed here because
+# importing common loads torch; a test keeps the two in step.
+TRANSCRIPTION_VALUES = {str(n) for n in range(1, 11)} | {
+    "tiny", "base", "small", "medium", "large", "large-v3-turbo",
+    "gemini-flash", "gemini-pro", "claude-sonnet", "claude-opus",
+}
 
 
 class ConfigError(Exception):
@@ -86,9 +92,13 @@ def load_sync_config(path: Path) -> SyncConfig:
     if window_days < 1:
         raise ConfigError("window_days must be at least 1")
 
+    transcription = _value(data, "transcription", str, "large-v3-turbo")
+    if transcription not in TRANSCRIPTION_VALUES:
+        raise ConfigError(f"unknown transcription method: {transcription!r}")
+
     return SyncConfig(
         output_dir=output_dir,
-        transcription=_value(data, "transcription", str, "large-v3-turbo"),
+        transcription=transcription,
         describe_images=_value(data, "describe_images", bool, True),
         telegram_session=telegram_session,
         window_days=window_days,

@@ -30,8 +30,9 @@ if __name__ == "__main__" and sys.argv[1:2] == ["sync"]:
 
 from chatsync.signal_source import (
     SIGNAL_SOURCE_CANDIDATES,
-    detect_media_type,
+    build_text,
     detect_signal_source,
+    first_media,
 )
 from chatsync.telegram_source import download_media_tg, get_sender_name
 from common import (
@@ -462,43 +463,8 @@ def load_signal_export(chat_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[int, 
                     next_other_id += 1
                 sid = sender_name_to_id[sender]
 
-            text_parts = []
-            quote = (raw.get("quote") or "").strip()
-            if quote:
-                text_parts.append(f"> {quote}")
-            body = (raw.get("body") or "").strip()
-            if body:
-                text_parts.append(body)
-            sticker = (raw.get("sticker") or "").strip()
-            if sticker:
-                text_parts.append(f"[Sticker: {sticker}]")
-            reactions = raw.get("reactions") or []
-            if reactions:
-                parts = []
-                for r in reactions:
-                    if isinstance(r, list) and len(r) >= 2:
-                        parts.append(f"{r[0]}: {r[1]}")
-                    elif isinstance(r, dict) and r.get("name") and r.get("emoji"):
-                        parts.append(f'{r["name"]}: {r["emoji"]}')
-                if parts:
-                    text_parts.append("(" + ", ".join(parts) + ")")
-            text = "\n".join(text_parts)
-
-            media: Optional[Dict[str, Any]] = None
-            for att in raw.get("attachments") or []:
-                att_path_str = (att.get("path") or "").replace("%20", " ")
-                if not att_path_str:
-                    continue
-                abs_path = chat_dir / att_path_str
-                if not abs_path.exists():
-                    continue
-                filename = abs_path.name
-                media = {
-                    "type": detect_media_type(filename),
-                    "path": str(abs_path),
-                    "filename": filename,
-                }
-                break
+            text = build_text(raw)
+            media = first_media(raw, chat_dir)
 
             messages.append({
                 "id": i,

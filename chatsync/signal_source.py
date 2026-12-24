@@ -79,7 +79,7 @@ def run_sigexport_for(chats: list[str], dest: Path, start: Optional[datetime],
         raise SignalExportError(f"sigexport failed (exit {returncode})")
 
 
-def _build_text(raw: dict) -> str:
+def build_text(raw: dict) -> str:
     text_parts = []
     quote = (raw.get("quote") or "").strip()
     if quote:
@@ -113,7 +113,7 @@ def _exported_path(att: dict, chat_dir: Path) -> Optional[Path]:
     return path if path.exists() else None
 
 
-def _first_media(raw: dict, chat_dir: Path) -> Optional[dict]:
+def first_media(raw: dict, chat_dir: Path) -> Optional[dict]:
     for att in raw.get("attachments") or []:
         path = _exported_path(att, chat_dir)
         if path:
@@ -158,9 +158,9 @@ def parse_signal_chat(chat_dir: Path) -> list[Message]:
                 key=f"sig:{raw['date']}|{sender}|{n}",
                 date=to_local(datetime.fromisoformat(raw["date"])),
                 sender=sender,
-                text="\n".join(filter(None, [_build_text(raw),
+                text="\n".join(filter(None, [build_text(raw),
                                              *_missing_notes(raw, chat_dir)])),
-                media=_first_media(raw, chat_dir),
+                media=first_media(raw, chat_dir),
                 status="deleted" if raw.get("deleted") else "active",
             ))
     return messages

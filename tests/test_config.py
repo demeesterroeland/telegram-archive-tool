@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from chatsync.config import ChatConfig, ConfigError, load_sync_config
+from chatsync.config import (TRANSCRIPTION_VALUES, ChatConfig, ConfigError,
+                             load_sync_config)
 
 HEAD = 'output_dir = "~/x/chats"\n'
 
@@ -101,3 +102,21 @@ def test_rejects_malformed_config(tmp_path, text, match):
 def test_missing_file_raises_config_error(tmp_path):
     with pytest.raises(ConfigError, match="nope.toml"):
         load_sync_config(tmp_path / "nope.toml")
+
+
+def test_rejects_unknown_transcription(tmp_path):
+    with pytest.raises(ConfigError, match="transcription.*large-v3-trubo"):
+        load(tmp_path, HEAD + 'transcription = "large-v3-trubo"\n' + chat())
+
+
+@pytest.mark.parametrize("value", ["10", "medium", "gemini-flash"])
+def test_accepts_transcription_keys_and_names(tmp_path, value):
+    cfg = load(tmp_path, HEAD + f'transcription = "{value}"\n' + chat())
+    assert cfg.transcription == value
+
+
+def test_transcription_values_match_common():
+    from common import TRANSCRIPTION_METHODS
+
+    names = {m["name"] for m in TRANSCRIPTION_METHODS.values()}
+    assert TRANSCRIPTION_VALUES == names | set(TRANSCRIPTION_METHODS)
