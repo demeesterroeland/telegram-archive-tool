@@ -13,7 +13,6 @@ Usage:
 import argparse
 import asyncio
 import json
-import mimetypes
 import os
 import subprocess
 import sys
@@ -26,6 +25,7 @@ from chatsync.signal_source import (
     detect_media_type,
     detect_signal_source,
 )
+from chatsync.telegram_source import download_media_tg, get_sender_name
 from common import (
     MEDIA_DIR,
     OUTPUT_FILE,
@@ -37,6 +37,8 @@ from common import (
     resolve_transcription,
     transcribe_media,
 )
+
+REPO_ROOT = Path(__file__).resolve().parent
 
 # ─── Signal constants ────────────────────────────────────────────────────────
 
@@ -620,65 +622,6 @@ def run_signal(args) -> None:
 
 # ─── Telegram helpers ─────────────────────────────────────────────────────────
 
-def get_sender_name(sender) -> str:
-    if hasattr(sender, "first_name"):
-        parts = [sender.first_name or ""]
-        if hasattr(sender, "last_name") and sender.last_name:
-            parts.append(sender.last_name)
-        return " ".join(parts).strip() or str(sender.id)
-    return str(sender.id)
-
-
-async def download_media_tg(client, message, media_dir: str) -> Optional[Dict[str, Any]]:
-    from telethon.tl.types import MessageMediaDocument, MessageMediaPhoto
-    try:
-        os.makedirs(media_dir, exist_ok=True)
-        media = message.media
-        sender_id = message.sender_id or 0
-
-        if isinstance(media, MessageMediaPhoto):
-            photo = media.photo
-            if not photo:
-                return None
-            date_str = datetime.fromtimestamp(photo.date.timestamp()).strftime("%Y%m%d")
-            filename = f"{date_str}_{photo.id}_{sender_id}_photo.jpg"
-            filepath = os.path.join(media_dir, filename)
-            if os.path.exists(filepath):
-                print(f"  Skipped (exists): {filename}")
-            else:
-                await client.download_media(message, filepath)
-                print(f"  Downloaded: {filename}")
-            return {"type": "photo", "path": filepath, "filename": filename}
-
-        elif isinstance(media, MessageMediaDocument):
-            doc = media.document
-            if not doc:
-                return None
-            mime_type = getattr(doc, "mime_type", "")
-            is_voice = "audio/ogg" in mime_type or "audio/oga" in mime_type
-            is_video = "video" in mime_type
-            ext = mimetypes.guess_extension(mime_type) or ""
-            media_type = "voice" if is_voice else ("video" if is_video else "file")
-            date_str = datetime.fromtimestamp(doc.date.timestamp()).strftime("%Y%m%d")
-            filename = f"{date_str}_{doc.id}_{sender_id}_{media_type}{ext}"
-            filepath = os.path.join(media_dir, filename)
-            if os.path.exists(filepath):
-                print(f"  Skipped (exists): {filename}")
-            else:
-                await client.download_media(message, filepath)
-                print(f"  Downloaded: {filename}")
-            return {
-                "type": "voice" if is_voice else ("video" if is_video else "document"),
-                "path": filepath,
-                "filename": filename,
-            }
-
-        return None
-    except Exception as e:
-        print(f"  Error downloading media: {e}")
-        return None
-
-
 async def download_messages_tg(client, entity, output_dir: str, limit=None, start_date=None, end_date=None):
     messages_data = []
     media_dir = os.path.join(output_dir, MEDIA_DIR)
@@ -840,7 +783,7 @@ async def run_telegram(args) -> None:
         if hasattr(entity, "last_name") and entity.last_name:
             chat_name += f" {entity.last_name}"
 
-        output_dir = Path("archive") / "telegram" / "output" / chat_name.replace("/", "_").replace("\\", "_")
+        output_dir = REPO_ROOT / "archive" / "telegram" / "output" / chat_name.replace("/", "_").replace("\\", "_")
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / MEDIA_DIR).mkdir(exist_ok=True)
 
