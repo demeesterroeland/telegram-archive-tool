@@ -4,6 +4,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -135,7 +136,9 @@ def test_process_media_text_only_does_not_import_common(tmp_path):
 import sys
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
 from chatsync.media import process_media
 from chatsync.store import Message
 now = datetime.now().astimezone()
@@ -146,3 +149,27 @@ assert "common" not in sys.modules
 """
     subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=Path(__file__).parents[1],
                    check=True)
+
+
+def test_detect_language_uses_the_model_mel_count(monkeypatch):
+    import common
+
+    seen = {}
+
+    class Mel:
+        def to(self, device):
+            return self
+
+    def log_mel_spectrogram(audio, n_mels):
+        seen["n_mels"] = n_mels
+        return Mel()
+
+    model = SimpleNamespace(dims=SimpleNamespace(n_mels=128), device="cpu",
+                            detect_language=lambda mel: (None, {"nl": 0.9}))
+    monkeypatch.setattr(common, "whisper", SimpleNamespace(
+        load_audio=lambda path: "audio", pad_or_trim=lambda audio: audio,
+        log_mel_spectrogram=log_mel_spectrogram))
+    monkeypatch.setattr(common, "load_whisper_model", lambda size: model)
+
+    assert common.detect_language("/invented/a.ogg", "large-v3-turbo") == "nl"
+    assert seen["n_mels"] == 128

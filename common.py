@@ -225,7 +225,7 @@ def detect_language(file_path: str, model_size: str = "base") -> Optional[str]:
         print(f"  Detecting language from: {os.path.basename(file_path)}")
         audio = whisper.load_audio(file_path)
         audio = whisper.pad_or_trim(audio)
-        mel = whisper.log_mel_spectrogram(audio, n_mels=80).to(model.device)
+        mel = whisper.log_mel_spectrogram(audio, n_mels=model.dims.n_mels).to(model.device)
         _, probs = model.detect_language(mel)
         detected = max(probs, key=probs.get)
         print(f"  Detected language: {detected} ({probs[detected]*100:.1f}% confidence)")
