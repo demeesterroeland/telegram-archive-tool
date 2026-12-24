@@ -44,11 +44,14 @@ def detect_media_type(filename: str) -> str:
 
 
 def run_sigexport_for(chats: list[str], dest: Path, start: Optional[datetime],
-                      source: Optional[Path], include_empty: bool = False) -> None:
+                      source: Optional[Path], include_empty: bool = False,
+                      include_disappearing: bool = False) -> None:
     """Export the named chats into dest, which must not exist yet.
 
     chats are contact or group names as `sigexport --list-chats` prints them.
     With include_empty a chat without messages still gets a folder.
+    include_disappearing adds the messages with a disappearing timer, which
+    sigexport leaves out by default.
     """
     # Without --overwrite sigexport leaves an existing folder alone and exits 0,
     # which would look like a successful export.
@@ -58,6 +61,8 @@ def run_sigexport_for(chats: list[str], dest: Path, start: Optional[datetime],
            "--chats", ",".join(chats), "--no-html", "--no-stickers"]
     if include_empty:
         cmd.append("--include-empty")
+    if include_disappearing:
+        cmd.append("--include-disappearing")
     if start:
         cmd += ["--start", start.isoformat()]
     source = source or detect_signal_source()

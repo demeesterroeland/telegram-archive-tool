@@ -130,6 +130,15 @@ def test_sigexport_include_empty(monkeypatch, tmp_path):
     assert "--include-empty" in calls[0]
 
 
+def test_sigexport_include_disappearing(monkeypatch, tmp_path):
+    calls = _fake_run(monkeypatch)
+
+    run_sigexport_for(["Alice"], tmp_path / "export", None, tmp_path,
+                      include_disappearing=True)
+
+    assert "--include-disappearing" in calls[0]
+
+
 def test_sigexport_cannot_wait_for_input_or_hang(monkeypatch, tmp_path):
     seen = {}
 

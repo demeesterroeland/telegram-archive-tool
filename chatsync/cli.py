@@ -58,16 +58,17 @@ def fetch_signal(chats: list[ChatConfig],
             dest = Path(tmp) / f"export-{chat.slug}"
             # include_empty: a chat that was quiet since `since` must not look
             # like a chat that does not exist.
-            run_sigexport_for([chat.name], dest, since, None, include_empty=True)
+            run_sigexport_for([chat.name], dest, since, None, include_empty=True,
+                              include_disappearing=True)
             folders = ([d for d in dest.iterdir() if d.is_dir()]
                        if dest.exists() else [])
             if not folders:
                 raise ChatNotFound(chat.name)
-            found = [m for m in map(parse_signal_chat, folders) if m]
-            if len(found) > 1:
-                raise SignalExportError(
-                    f"more than one Signal chat is named {chat.name}")
-            messages = found[0] if found else []
+            # Also when only one has messages: the wanted chat may be the quiet
+            # one, and a merged message cannot be taken out again.
+            if len(folders) > 1:
+                raise SignalExportError(f"ambiguous chat name: {chat.name}")
+            messages = parse_signal_chat(folders[0])
             _keep_media(messages, runner.chat_dir(chat) / "media")
             result[chat.slug] = messages
     return result

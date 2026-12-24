@@ -321,9 +321,11 @@ def test_sync_subcommand_help_stays_light():
 
 def _fake_export(monkeypatch, folders, calls=None):
     """folders maps a folder name to the lines of its data.json."""
-    def export(chats, dest, start, source, include_empty=False):
+    def export(chats, dest, start, source, include_empty=False,
+               include_disappearing=False):
         if calls is not None:
-            calls.append((chats, dest, start, source, include_empty))
+            calls.append((chats, dest, start, source, include_empty,
+                          include_disappearing))
         assert not dest.exists()
         for folder, lines in folders.items():
             media = dest / folder / "media"
@@ -349,8 +351,9 @@ def test_fetch_signal_moves_media_out_of_temp_export(tmp_path, monkeypatch):
     kept = tmp_path / "archive" / "signal" / "output" / "alice" / "media" / "note.m4a"
     assert message.media["path"] == str(kept)
     assert kept.read_bytes() == b"audio"
-    (chats, dest, start, source, include_empty), = calls
-    assert (chats, start, source, include_empty) == (["Alice"], DAY0, None, True)
+    (chats, dest, start, source, include_empty, include_disappearing), = calls
+    assert (chats, start, source) == (["Alice"], DAY0, None)
+    assert include_empty and include_disappearing
     assert not dest.exists()
 
 
@@ -379,17 +382,21 @@ def test_fetch_signal_quiet_chat_is_empty(monkeypatch):
     assert cli.fetch_signal([ALICE], DAY0) == {"alice": []}
 
 
-def test_fetch_signal_ignores_empty_namesake(monkeypatch):
-    _fake_export(monkeypatch, {"Alice": [], "Alice2": [VOICE]})
+@pytest.mark.parametrize("folders", [
+    {"Alice": [VOICE], "Alice2": [VOICE]},
+    # The intended chat may be the quiet one: the other must not be merged.
+    {"Alice": [], "Alice2": [VOICE]},
+    {"Alice": [], "Alice2": []},
+])
+def test_fetch_signal_refuses_namesakes(tmp_path, monkeypatch, folders):
+    _fake_export(monkeypatch, folders)
 
-    assert len(cli.fetch_signal([ALICE], None)["alice"]) == 1
+    result, = runner.run_sync(_config(tmp_path, ALICE), DAY0, cli.fetch_signal,
+                              _telegram)
 
-
-def test_fetch_signal_refuses_to_mix_two_chats(monkeypatch):
-    _fake_export(monkeypatch, {"Alice": [VOICE], "Alice2": [VOICE]})
-
-    with pytest.raises(SignalExportError, match="more than one"):
-        cli.fetch_signal([ALICE], None)
+    assert result.error == "SignalExportError: ambiguous chat name: Alice"
+    assert not (tmp_path / "archive" / "signal").exists()
+    assert not (tmp_path / "private").exists()
 
 
 # ─── Real Telegram fetcher ───────────────────────────────────────────────────
