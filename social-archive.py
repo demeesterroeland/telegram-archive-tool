@@ -528,7 +528,8 @@ def detect_signal_source() -> Optional[Path]:
 
 
 def run_sigexport(export_dir: Path, source: Optional[str] = None) -> None:
-    if not shutil.which("sigexport"):
+    import importlib.util
+    if importlib.util.find_spec("sigexport") is None:
         print("Error: sigexport not found. Run:  pip install signal-export")
         sys.exit(1)
     export_dir.mkdir(parents=True, exist_ok=True)
@@ -542,7 +543,7 @@ def run_sigexport(export_dir: Path, source: Optional[str] = None) -> None:
             print("  Warning: could not auto-detect Signal config dir. Use --signal-source if export fails.")
 
     print(f"\nRunning sigexport → {export_dir}")
-    cmd = ["sigexport", "--overwrite", str(export_dir)]
+    cmd = [sys.executable, "-m", "sigexport", "--overwrite", str(export_dir)]
     if source:
         cmd += ["--source", source]
     result = subprocess.run(cmd, check=False)
