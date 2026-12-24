@@ -173,3 +173,29 @@ def test_detect_language_uses_the_model_mel_count(monkeypatch):
 
     assert common.detect_language("/invented/a.ogg", "large-v3-turbo") == "nl"
     assert seen["n_mels"] == 128
+
+
+def test_process_media_prints_no_content(tmp_path, capsys, monkeypatch):
+    """The real common functions, with only the models faked."""
+    import common
+
+    monkeypatch.setattr(common, "detect_language", lambda path, size: "nl")
+    monkeypatch.setattr(common, "transcribe_audio",
+                        lambda path, size, language=None: "SECRET words")
+
+    def describe(path, language=None):
+        print(f"  Describing: {path}")
+        return "SECRET picture"
+
+    monkeypatch.setattr(common, "describe_image", describe)
+    monkeypatch.setattr(common, "get_audio_duration", lambda path: 1.0)
+    messages = [msg("k1", media("SECRET-name.ogg")),
+                msg("k2", media("SECRET-name.jpg", "photo"))]
+
+    assert process_media(messages, tmp_path, "10", True) == 1
+
+    out, err = capsys.readouterr()
+    assert "SECRET" not in out + err
+    assert "1 transcribed" in out and "1 described" in out
+    assert messages[0].media["transcription"] == "SECRET words"
+    assert messages[1].media["description"] == "SECRET picture"

@@ -1,3 +1,4 @@
+import asyncio
 import fcntl
 import json
 import re
@@ -458,6 +459,82 @@ def test_telegram_unauthorized_session_fails_every_chat(tmp_path, monkeypatch):
 
     assert len(clients) == 1
     assert not clients[0].connected
+
+
+def test_telegram_disconnect_failure_is_swallowed(tmp_path, monkeypatch, capsys):
+    _fake_telethon(monkeypatch, tmp_path)
+
+    async def disconnect(self):
+        raise ConnectionError("SECRET detail")
+
+    monkeypatch.setattr(telethon.TelegramClient, "disconnect", disconnect)
+    fetcher = cli.TelegramFetcher("test")
+    fetcher(BOB, None)
+
+    fetcher.close()
+
+    err = capsys.readouterr().err
+    assert "ConnectionError" in err and "SECRET" not in err
+
+
+def test_telegram_disconnect_is_awaited_inside_the_loop(tmp_path, monkeypatch):
+    """Telethon's disconnect() is no coroutine function: without a running loop
+    it does the work itself and returns None."""
+    clients = _fake_telethon(monkeypatch, tmp_path)
+    awaited = []
+
+    def disconnect(self):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        future = loop.create_future()
+        future.set_result(None)
+        awaited.append(True)
+        return future
+
+    monkeypatch.setattr(telethon.TelegramClient, "disconnect", disconnect)
+    fetcher = cli.TelegramFetcher("test")
+    fetcher(BOB, None)
+
+    fetcher.close()
+
+    assert (len(clients), awaited) == (1, [True])
+
+
+def test_report_survives_disconnect_failure(tmp_path, monkeypatch, sandbox):
+    _fake_telethon(monkeypatch, tmp_path)
+
+    async def disconnect(self):
+        raise ConnectionError("gone")
+
+    monkeypatch.setattr(telethon.TelegramClient, "disconnect", disconnect)
+    monkeypatch.setattr(cli, "fetch_signal", _signal)
+
+    async def fetch(client, chat, media_dir, since):
+        return [_msg("tg:1", sender="Bob")]
+
+    monkeypatch.setattr(cli, "fetch_telegram", fetch)
+
+    assert cli.main(["--config", str(_config_file(tmp_path))]) == 0
+
+    log = (tmp_path / "private" / "sync-log.md").read_text(encoding="utf-8")
+    assert "- bob: +1 messages" in log
+
+
+def test_failed_downloads_are_a_chat_error_and_messages_are_kept(tmp_path):
+    cfg = _config(tmp_path, BOB)
+
+    def telegram(chat, since):
+        return [_msg("tg:1", text="look\n[media download failed]"),
+                _msg("tg:2", text="[media download failed]"),
+                _msg("tg:3")]
+
+    result, = runner.run_sync(cfg, DAY0, _signal, telegram)
+
+    assert (result.added, result.error) == (3, "media download failed: 2")
+    assert len(_store(tmp_path, BOB).messages) == 3
+    assert "look" in (cfg.output_dir / "bob.md").read_text(encoding="utf-8")
 
 
 def test_telegram_missing_credentials(tmp_path):

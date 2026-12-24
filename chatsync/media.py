@@ -5,8 +5,10 @@ it: a sync of text messages stays light. That also keeps common the only place
 that lists the transcription methods.
 """
 
+import io
 import json
 import os
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from .store import Message
@@ -71,6 +73,9 @@ def process_media(messages: list[Message], chat_dir: Path, transcription: str,
     Media that already has a result is left alone: common would overwrite it,
     with None if a new attempt failed. chat_dir holds the caches. Return the
     number of new transcriptions.
+
+    Only counts are printed: what common prints quotes transcripts and
+    descriptions, and the output of an unattended run lands in the journal.
     """
     media = [m.media for m in messages if m.media]
     audio = [m for m in media
@@ -82,9 +87,17 @@ def process_media(messages: list[Message], chat_dir: Path, transcription: str,
 
     chat_dir = Path(chat_dir)
     chat_dir.mkdir(parents=True, exist_ok=True)
-    new = _transcribe(audio, chat_dir, transcription) if audio else 0
-    if photos:
-        import common
+    new = 0
+    with redirect_stdout(io.StringIO()):
+        if audio:
+            new = _transcribe(audio, chat_dir, transcription)
+        if photos:
+            import common
 
-        common.describe_images([{"media": m} for m in photos], str(chat_dir))
+            common.describe_images([{"media": m} for m in photos],
+                                   str(chat_dir))
+    described = sum(1 for m in photos if m.get("description"))
+    failed = (sum(1 for m in audio if m.get("transcription") is None)
+              + len(photos) - described)
+    print(f"  media: {new} transcribed, {described} described, {failed} failed")
     return new

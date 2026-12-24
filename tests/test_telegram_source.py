@@ -1,19 +1,25 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from telethon.tl.types import MessageMediaPhoto
 
 from chatsync import telegram_source
-from chatsync.telegram_source import ChatNotFound, fetch_telegram
+from chatsync.telegram_source import (ChatNotFound, download_media_tg,
+                                      fetch_telegram, save_media_tg)
 
 NOW = datetime(2026, 1, 20, 12, 0, tzinfo=timezone.utc)
 
 
 class FakeMessage(SimpleNamespace):
-    def __init__(self, id, days_ago=0, text="hi", out=False, sender=None, media=None):
-        super().__init__(id=id, date=NOW - timedelta(days=days_ago), text=text,
-                         out=out, sender_id=7, media=media, sender=sender)
+    def __init__(self, id, days_ago=0, raw_text="hi", out=False, sender=None,
+                 media=None, text=None):
+        # Telethon's .text puts the Markdown markers back; .raw_text is as typed.
+        super().__init__(id=id, date=NOW - timedelta(days=days_ago),
+                         raw_text=raw_text, text=text or raw_text, out=out,
+                         sender_id=7, media=media, sender=sender)
 
     async def get_sender(self):
         return self.sender
@@ -67,7 +73,7 @@ def test_fetch_names_other_sender(tmp_path):
 
 
 def test_fetch_converts_date_and_missing_text(tmp_path):
-    [message] = fetch(FakeClient([FakeMessage(1, text=None)]), tmp_path)
+    [message] = fetch(FakeClient([FakeMessage(1, raw_text=None)]), tmp_path)
     assert message.date == NOW
     assert message.date.utcoffset() == NOW.astimezone().utcoffset()
     assert message.text == ""
@@ -81,14 +87,87 @@ def test_fetch_downloads_media(tmp_path, monkeypatch):
         calls.append((message.id, media_dir))
         return {"type": "voice", "path": f"{media_dir}/a.ogg", "filename": "a.ogg"}
 
-    monkeypatch.setattr(telegram_source, "download_media_tg", fake_download)
+    monkeypatch.setattr(telegram_source, "save_media_tg", fake_download)
     [message] = fetch(FakeClient([FakeMessage(1, media=object())]), tmp_path)
     assert calls == [(1, str(tmp_path))]
     assert message.media == {"type": "voice", "path": f"{tmp_path}/a.ogg",
                              "filename": "a.ogg"}
 
 
-def test_unknown_chat_raises(tmp_path):
-    client = FakeClient(entity_error=ValueError("no such chat"))
+@pytest.mark.parametrize("error", [ValueError("no such chat"), TypeError("bad")])
+def test_unknown_chat_raises(tmp_path, error):
+    client = FakeClient(entity_error=error)
     with pytest.raises(ChatNotFound):
         fetch(client, tmp_path)
+
+
+def test_other_lookup_errors_keep_their_type(tmp_path):
+    client = FakeClient(entity_error=ConnectionError("offline"))
+    with pytest.raises(ConnectionError):
+        fetch(client, tmp_path)
+
+
+def test_fetch_keeps_text_as_typed(tmp_path):
+    message = FakeMessage(1, raw_text="so bold", text="so **bold**")
+    assert fetch(FakeClient([message]), tmp_path)[0].text == "so bold"
+
+
+# ─── Media download ──────────────────────────────────────────────────────────
+
+class DownloadClient:
+    """Writes the start of a file, then fails if told to."""
+
+    def __init__(self, error=None, writes=True):
+        self.error = error
+        self.writes = writes
+        self.targets = []
+
+    async def download_media(self, message, path):
+        self.targets.append(path)
+        if self.writes:
+            Path(path).write_bytes(b"half" if self.error else b"whole")
+        if self.error:
+            raise self.error
+
+
+def photo_message(raw_text="look"):
+    photo = SimpleNamespace(id=5, date=NOW)
+    return FakeMessage(1, raw_text=raw_text, media=MessageMediaPhoto(photo=photo))
+
+
+def test_download_goes_through_a_part_file(tmp_path):
+    client = DownloadClient()
+    media = asyncio.run(save_media_tg(client, photo_message(), str(tmp_path)))
+
+    assert client.targets == [media["path"] + ".part"]
+    assert Path(media["path"]).read_bytes() == b"whole"
+    assert [p.name for p in tmp_path.iterdir()] == [media["filename"]]
+
+
+@pytest.mark.parametrize("client", [
+    DownloadClient(error=ConnectionError("lost")),
+    DownloadClient(writes=False),
+])
+def test_failed_download_leaves_no_file(tmp_path, client):
+    with pytest.raises(OSError):
+        asyncio.run(save_media_tg(client, photo_message(), str(tmp_path)))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_legacy_download_returns_none_on_failure(tmp_path):
+    client = DownloadClient(error=ConnectionError("lost"))
+    assert asyncio.run(
+        download_media_tg(client, photo_message(), str(tmp_path))) is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("look", "look\n[media download failed]"),
+    ("", "[media download failed]"),
+])
+def test_failed_download_keeps_message_with_note(tmp_path, text, expected):
+    client = FakeClient([photo_message(text)])
+    client.download_media = DownloadClient(error=ConnectionError()).download_media
+
+    [message] = fetch(client, tmp_path)
+
+    assert (message.text, message.media) == (expected, None)

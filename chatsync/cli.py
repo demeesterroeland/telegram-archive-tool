@@ -116,10 +116,19 @@ class TelegramFetcher:
         return self.loop.run(fetch_telegram(
             self.client, chat.name, runner.chat_dir(chat) / "media", since))
 
+    async def _disconnect(self) -> None:
+        # Awaited here: without a running loop Telethon's disconnect() does not
+        # return a coroutine.
+        await self.client.disconnect()
+
     def close(self) -> None:
+        """Never raises: the report still has to be written."""
         try:
             if self.client is not None:
-                self.loop.run(self.client.disconnect())
+                self.loop.run(self._disconnect())
+        except Exception as e:
+            print(f"Telegram disconnect failed: {type(e).__name__}",
+                  file=sys.stderr)
         finally:
             self.loop.close()
 

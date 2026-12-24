@@ -2,10 +2,17 @@
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
+
+MEDIA_FAILED_NOTE = "[media download failed]"
+# Lines the adapters append to a text to say what is not in the archive.
+_ARCHIVE_NOTE = re.compile(
+    r"\[(?:media download failed|(?:\d+ )?attachments? could not be exported"
+    r"|\+\d+ more attachments? not archived)\]")
 
 
 @dataclass
@@ -74,6 +81,14 @@ def save_store(store: ChatStore, path: Path) -> None:
     os.replace(tmp, path)
 
 
+def _without_notes(text: str) -> str:
+    """Return text without the archive notes at its end."""
+    lines = text.split("\n")
+    while lines and _ARCHIVE_NOTE.fullmatch(lines[-1]):
+        lines.pop()
+    return "\n".join(lines)
+
+
 def _mark_deleted(message: Message, now: datetime) -> None:
     message.status = "deleted"
     message.status_noticed = now
@@ -105,10 +120,14 @@ def merge(store: ChatStore, fetched: list[Message], window_start: datetime,
         else:
             # Present at the source: an earlier absence-based deletion was wrong.
             old.status, old.status_noticed = "active", None
-            if new.text != old.text:
+            if _without_notes(new.text) != _without_notes(old.text):
                 old.edits.append({"text": old.text, "noticed": now.isoformat()})
                 old.text = new.text
                 result.edited += 1
+            elif new.media or not old.media:
+                # Only a note differs, which is no edit. A failure to fetch
+                # media that is already stored is not worth a note.
+                old.text = new.text
             # Update, not replace: a fetch has no transcription or description.
             if new.media:
                 old.media = {**(old.media or {}), **new.media}

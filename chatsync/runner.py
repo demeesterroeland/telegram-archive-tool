@@ -8,7 +8,8 @@ from typing import Callable, Optional
 from chatsync.config import ChatConfig, SyncConfig
 from chatsync.markdown import write_chat
 from chatsync.media import process_media
-from chatsync.store import Message, load_store, merge, save_store
+from chatsync.store import (MEDIA_FAILED_NOTE, Message, load_store, merge,
+                            save_store)
 from chatsync.telegram_source import ChatNotFound
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -55,6 +56,11 @@ def _sync_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
     else:
         fetched = telegram_fetch(chat, since)
 
+    failed = sum(1 for m in fetched if m.media is None
+                 and m.text.split("\n")[-1] == MEDIA_FAILED_NOTE)
+    if failed:
+        result.error = f"media download failed: {failed}"
+
     merged = merge(store, fetched, since or _BEGINNING, now)
     result.added = merged.added
     result.edited = merged.edited
@@ -65,7 +71,8 @@ def _sync_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
             store.messages, directory, cfg.transcription, cfg.describe_images)
     except Exception as e:
         # The messages are worth keeping; media is retried on the next run.
-        result.error = _describe(e, chat)
+        result.error = "; ".join(
+            filter(None, (result.error, _describe(e, chat))))
 
     write_chat(store, chat.name, now, directory,
                cfg.output_dir / f"{chat.slug}.md")

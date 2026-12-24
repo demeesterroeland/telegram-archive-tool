@@ -135,3 +135,29 @@ def test_merge_reverts_deleted_message_that_is_fetched_again():
     assert s.messages[0].status == "active"
     assert s.messages[0].status_noticed is None
     assert (result.added, result.edited, result.deleted) == (0, 0, 0)
+
+
+FAILED = "look\n[media download failed]"
+PHOTO = {"type": "photo", "path": "p/a.jpg", "filename": "a.jpg"}
+
+
+def test_merge_keeps_text_when_only_a_download_note_appears():
+    s = store(msg("k1", text="look", media=dict(PHOTO)))
+    result = merge(s, [msg("k1", text=FAILED)], WINDOW, NOW)
+    assert (s.messages[0].text, s.messages[0].edits, result.edited) == ("look", [], 0)
+    assert s.messages[0].media == PHOTO
+
+
+def test_merge_drops_download_note_once_the_media_arrives():
+    s = store(msg("k1", text=FAILED))
+    result = merge(s, [msg("k1", text="look", media=dict(PHOTO))], WINDOW, NOW)
+    assert (s.messages[0].text, s.messages[0].edits, result.edited) == ("look", [], 0)
+    assert s.messages[0].media == PHOTO
+
+
+def test_merge_records_a_real_edit_next_to_a_note():
+    s = store(msg("k1", text=FAILED))
+    result = merge(s, [msg("k1", text="see\n[media download failed]")], WINDOW, NOW)
+    assert s.messages[0].text == "see\n[media download failed]"
+    assert [e["text"] for e in s.messages[0].edits] == [FAILED]
+    assert result.edited == 1
