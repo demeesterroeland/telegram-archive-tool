@@ -50,7 +50,7 @@ def test_render_day_headings_local_time(tmp_path):
 def test_render_sorts_by_date_one_heading_per_day(tmp_path):
     out = render(tmp_path, msg("late", 12), msg("early", 11))
     assert out.count("## ") == 1
-    assert out.endswith("**[11:00] Alice:** early\n**[12:00] Alice:** late\n")
+    assert out.endswith("**[11:00] Alice:** early\n\n**[12:00] Alice:** late\n")
 
 
 def test_render_deleted_and_edited(tmp_path):
@@ -63,7 +63,7 @@ def test_render_deleted_and_edited(tmp_path):
     )
     assert out == (
         "**[10:00] Alice:** ~~gone~~ "
-        "_(deleted at source, noticed 2026-12-21 08:15)_\n"
+        "_(deleted at source, noticed 2026-12-21 08:15)_\n\n"
         '**[11:00] Alice:** third _(edited; earlier: "first"; "second")_\n')
 
 
@@ -87,7 +87,7 @@ def test_render_voice_with_and_without_transcript(tmp_path):
         "> Transcript (automatic, Whisper large-v3-turbo; the audio is the "
         'source): "hallo daar"\n\n'
         f"**[11:00] Alice:** 🎤 voice note ([audio]({audio.as_uri()}))\n"
-        "> Transcript: not available\n\n")
+        "> Transcript: not available\n")
 
 
 def test_render_photo_and_other_files(tmp_path):
@@ -103,8 +103,8 @@ def test_render_photo_and_other_files(tmp_path):
     )
     assert out == (
         f"**[10:00] Alice:** 📷 photo ([file]({url})): "
-        "_image description (BLIP): a cat_\n"
-        f"**[11:00] Alice:** 📷 photo ([file]({url}))\n"
+        "_image description (BLIP): a cat_\n\n"
+        f"**[11:00] Alice:** 📷 photo ([file]({url}))\n\n"
         f"**[12:00] Alice:** 📎 file ([file]({url}))\n")
 
 
@@ -125,6 +125,20 @@ def test_render_escapes_every_line(tmp_path):
     out = body(tmp_path, msg("a\n> quote\r\n  # indented\r---\n===\n- item"))
     assert out == ("**[10:00] Alice:** a\n  \\> quote\n    \\# indented\n"
                    "  \\---\n  \\===\n  - item\n")
+
+
+def test_render_escapes_code_fences(tmp_path):
+    out = body(tmp_path, msg("```py\nx ``` y\n  ~~~\n``inline``"))
+    assert out == ("**[10:00] Alice:** \\```py\n  x ``` y\n    \\~~~\n"
+                   "  ``inline``\n")
+
+
+def test_render_blank_line_between_days(tmp_path):
+    later = msg("next")
+    later.date = datetime(2026, 12, 21, 9, 0).astimezone()
+    assert body(tmp_path, msg("a\nb"), later) == (
+        "**[10:00] Alice:** a\n  b\n\n## 2026-12-21\n\n"
+        "**[09:00] Alice:** next\n")
 
 
 def test_render_has_no_message_text_changes(tmp_path):

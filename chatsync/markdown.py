@@ -1,7 +1,7 @@
 """Verbatim Markdown rendering of one chat store.
 
 Message text is never changed, apart from what keeps it from turning into
-document structure: a backslash before a heading or quote marker, and an
+document structure: a backslash before a heading, quote or code fence marker, and an
 indent on continuation lines.
 """
 
@@ -13,9 +13,9 @@ from pathlib import Path
 from .store import ChatStore, Message, to_local
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-# '#' or '>' opening a line, or a line that would underline the one above it
-# into a heading ('---', '===').
-_STRUCTURE = re.compile(r"^(\s*)(?=[#>]|(?:-+|=+)\s*$)")
+# '#', '>' or a code fence opening a line, or a line that would underline the
+# one above it into a heading ('---', '===').
+_STRUCTURE = re.compile(r"^(\s*)(?=[#>]|```|~~~|(?:-+|=+)\s*$)")
 
 
 def _escape(text: str) -> str:
@@ -66,11 +66,8 @@ def _message(message: Message) -> list[str]:
         earlier = "; ".join(f'"{_escape(e["text"])}"' for e in message.edits)
         body += f" _(edited; earlier: {earlier})_"
     head = f"**[{to_local(message.date):%H:%M}] {message.sender}:** "
-    lines = [head + body.replace("\n", "\n  ")]
-    if quote:
-        # The blank line ends the quote; the next message would join it.
-        lines += [quote, ""]
-    return lines
+    line = head + body.replace("\n", "\n  ")
+    return [line, quote] if quote else [line]
 
 
 def render_chat(store: ChatStore, title: str, synced_at: datetime,
@@ -80,17 +77,17 @@ def render_chat(store: ChatStore, title: str, synced_at: datetime,
         "",
         f"_Last synced: {_stamp(synced_at)}. Messages: {len(store.messages)}. "
         f"Source: {source_dir}_",
+        "",
     ]
     day = None
     for message in sorted(store.messages, key=lambda m: m.date):
         date = to_local(message.date).date()
         if date != day:
             day = date
-            if lines[-1]:
-                lines.append("")
             lines += [f"## {day.isoformat()}", ""]
-        lines += _message(message)
-    return "\n".join(lines) + "\n"
+        # The blank line keeps entries apart when the Markdown is rendered.
+        lines += [*_message(message), ""]
+    return "\n".join(lines)
 
 
 def write_chat(store: ChatStore, title: str, synced_at: datetime,
