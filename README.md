@@ -14,7 +14,7 @@ Export Telegram, Signal, and WhatsApp chat history to a browsable HTML archive w
 
 ## Requirements
 
-- **Python 3.8+**
+- **Python 3.8+** (the [daily sync](#daily-sync) needs **3.11+**)
 - **ffmpeg** (for audio extraction)
 
 ### Install ffmpeg
@@ -198,6 +198,10 @@ name = "Bob"                           # username, id or exact name
 slug = "bob"
 ```
 
+`transcription` takes a key or a name from [Transcription Options](#transcription-options).
+
+A Signal chat whose name contains a comma cannot be synced: `sigexport` separates the names with commas. A contact and a group (or two contacts) with the same name fail with `ambiguous chat name` until one of them is renamed in Signal.
+
 For Telegram, log in once interactively first (`./run.sh --platform telegram`), because `sync` never asks for a code.
 
 ### First run
@@ -221,13 +225,25 @@ systemctl --user list-timers chat-archive-sync.timer   # next run
 scripts/install-sync-timer.sh --uninstall              # remove the timer
 ```
 
-`--dest <dir>` writes the unit files into `<dir>` without installing anything.
+To only write the unit files into `<dir>`, without installing anything:
+
+```bash
+scripts/install-sync-timer.sh --dest <dir> ~/private-notes/sync.toml
+```
 
 ### Log and run report
 
 - Each run appends a short report to `sync-log.md` in the **parent** folder of `output_dir`: per chat the new, edited, deleted and transcribed messages, or the error.
-- The full output is in `journalctl --user -u chat-archive-sync.service`.
+- The journal has the same report, plus counts and errors: `journalctl --user -u chat-archive-sync.service`. Transcripts and descriptions are not printed there.
 - If a chat fails, the run sends a desktop notification and exits with status 1. The other chats are still synced.
+- A config error, or a run stopped by the service after 2 hours (`TimeoutStartSec`), adds **no line to `sync-log.md`**: look in the journal. A config error also sends a notification; a stopped run does not.
+- A Telegram attachment that fails to download leaves `[media download failed]` on the message and is reported as `media download failed: <n>`. Later runs try again as long as the message is within `window_days`.
+
+### What is not archived
+
+A message keeps one attachment. A Signal message with more gets `[+1 more attachment not archived]`, and an attachment `sigexport` could not export gets `[attachment could not be exported]`.
+
+`sigexport` gives no message IDs, so Signal messages are told apart by timestamp, sender and order. Two messages from the same sender in the same millisecond, or in the repeated hour when summer time ends, may be confused with each other.
 
 ### Limits of capturing deleted messages (Signal)
 
