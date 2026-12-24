@@ -1,0 +1,94 @@
+from pathlib import Path
+
+import pytest
+
+from chatsync.config import ChatConfig, ConfigError, load_sync_config
+
+HEAD = 'output_dir = "~/x/chats"\n'
+
+
+def chat(platform="signal", name="Alice", slug="alice"):
+    return f'[[chat]]\nplatform = "{platform}"\nname = "{name}"\nslug = "{slug}"\n'
+
+
+def load(tmp_path, text):
+    path = tmp_path / "sync.toml"
+    path.write_text(text, encoding="utf-8")
+    return load_sync_config(path)
+
+
+def test_loads_minimal_config(tmp_path):
+    cfg = load(tmp_path, HEAD + chat())
+
+    assert cfg.output_dir == Path.home() / "x/chats"
+    assert cfg.transcription == "large-v3-turbo"
+    assert cfg.describe_images is True
+    assert cfg.window_days == 7
+    assert cfg.telegram_session is None
+    assert cfg.chats == [ChatConfig("signal", "Alice", "alice")]
+
+
+def test_loads_all_keys(tmp_path):
+    head = HEAD + (
+        'transcription = "small"\n'
+        "describe_images = false\n"
+        'telegram_session = "main"\n'
+        "window_days = 3\n"
+    )
+    cfg = load(tmp_path, head + chat() + chat("telegram", "Bob", "bob-2"))
+
+    assert cfg.transcription == "small"
+    assert cfg.describe_images is False
+    assert cfg.telegram_session == "main"
+    assert cfg.window_days == 3
+    assert [c.slug for c in cfg.chats] == ["alice", "bob-2"]
+
+
+def test_relative_output_dir_is_anchored_to_repo_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    cfg = load(tmp_path, 'output_dir = "out/chats"\n' + chat())
+
+    assert cfg.output_dir == Path(__file__).resolve().parent.parent / "out/chats"
+
+
+@pytest.mark.parametrize("slug", ["../alice", "Alice", "a b", "", "alice\\n"])
+def test_rejects_bad_slug(tmp_path, slug):
+    with pytest.raises(ConfigError, match="slug"):
+        load(tmp_path, HEAD + chat(slug=slug))
+
+
+def test_rejects_duplicate_slug(tmp_path):
+    with pytest.raises(ConfigError, match="duplicate"):
+        load(tmp_path, HEAD + chat() + chat(name="Bob"))
+
+
+def test_telegram_chat_requires_session(tmp_path):
+    with pytest.raises(ConfigError, match="telegram_session"):
+        load(tmp_path, HEAD + chat("telegram"))
+
+
+def test_rejects_unknown_platform(tmp_path):
+    with pytest.raises(ConfigError, match="platform"):
+        load(tmp_path, HEAD + chat("whatsapp"))
+
+
+@pytest.mark.parametrize(
+    "text, match",
+    [
+        (chat(), "output_dir"),
+        (HEAD + '[[chat]]\nplatform = "signal"\nslug = "alice"\n', "name"),
+        (HEAD + 'window_days = "7"\n' + chat(), "window_days"),
+        (HEAD + 'describe_images = "no"\n' + chat(), "describe_images"),
+        (HEAD + 'chat = "alice"\n', "chat"),
+        ("output_dir = \n", "sync.toml"),
+    ],
+)
+def test_rejects_malformed_config(tmp_path, text, match):
+    with pytest.raises(ConfigError, match=match):
+        load(tmp_path, text)
+
+
+def test_missing_file_raises_config_error(tmp_path):
+    with pytest.raises(ConfigError, match="nope.toml"):
+        load_sync_config(tmp_path / "nope.toml")
