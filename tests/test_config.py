@@ -44,12 +44,21 @@ def test_loads_all_keys(tmp_path):
     assert [c.slug for c in cfg.chats] == ["alice", "bob-2"]
 
 
-def test_relative_output_dir_is_anchored_to_repo_root(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_rejects_relative_output_dir(tmp_path):
+    with pytest.raises(ConfigError, match="absolute"):
+        load(tmp_path, 'output_dir = "out/chats"\n' + chat())
 
-    cfg = load(tmp_path, 'output_dir = "out/chats"\n' + chat())
 
-    assert cfg.output_dir == Path(__file__).resolve().parent.parent / "out/chats"
+@pytest.mark.parametrize("text", [HEAD, HEAD + "chat = []\n"])
+def test_rejects_empty_chats(tmp_path, text):
+    with pytest.raises(ConfigError, match="at least one"):
+        load(tmp_path, text)
+
+
+@pytest.mark.parametrize("days", [0, -1])
+def test_rejects_window_days_below_one(tmp_path, days):
+    with pytest.raises(ConfigError, match="window_days"):
+        load(tmp_path, HEAD + f"window_days = {days}\n" + chat())
 
 
 @pytest.mark.parametrize("slug", ["../alice", "Alice", "a b", "", "alice\\n"])

@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Optional
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 PLATFORMS = ("signal", "telegram")
 SLUG_RE = re.compile(r"[a-z0-9-]+")
 
@@ -65,6 +64,8 @@ def load_sync_config(path: Path) -> SyncConfig:
         raise ConfigError(f"cannot read config {path}: {e}") from e
 
     chats = [_load_chat(t) for t in _value(data, "chat", list, [])]
+    if not chats:
+        raise ConfigError("at least one [[chat]] is required")
     slugs = [c.slug for c in chats]
     duplicates = sorted({s for s in slugs if slugs.count(s) > 1})
     if duplicates:
@@ -76,14 +77,20 @@ def load_sync_config(path: Path) -> SyncConfig:
     if not telegram_session and any(c.platform == "telegram" for c in chats):
         raise ConfigError("telegram_session is required for telegram chats")
 
-    # A relative output_dir is anchored to the repo root, never to the cwd.
-    output_dir = REPO_ROOT / Path(_value(data, "output_dir", str)).expanduser()
+    # Never resolved against the cwd or the repo: private output must not land there.
+    output_dir = Path(_value(data, "output_dir", str)).expanduser()
+    if not output_dir.is_absolute():
+        raise ConfigError(f"output_dir must be an absolute path: {output_dir}")
+
+    window_days = _value(data, "window_days", int, 7)
+    if window_days < 1:
+        raise ConfigError("window_days must be at least 1")
 
     return SyncConfig(
         output_dir=output_dir,
         transcription=_value(data, "transcription", str, "large-v3-turbo"),
         describe_images=_value(data, "describe_images", bool, True),
         telegram_session=telegram_session,
-        window_days=_value(data, "window_days", int, 7),
+        window_days=window_days,
         chats=chats,
     )
