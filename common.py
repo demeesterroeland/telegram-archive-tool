@@ -28,6 +28,7 @@ TRANSCRIPTION_METHODS = {
     "7": {"name": "gemini-pro",    "type": "api",   "speed": "Medium",           "quality": "Excellent", "provider": "gemini"},
     "8": {"name": "claude-sonnet", "type": "api",   "speed": "Medium",           "quality": "Excellent", "provider": "openrouter"},
     "9": {"name": "claude-opus",   "type": "api",   "speed": "Slower",           "quality": "Best",      "provider": "openrouter"},
+    "10": {"name": "large-v3-turbo", "type": "local", "speed": "Fast",            "quality": "Best"},
 }
 
 DEFAULT_METHOD = "3"
@@ -87,10 +88,10 @@ def add_transcription_arg(parser: Any) -> None:
     """Add --transcription / -t argument to an argparse ArgumentParser."""
     parser.add_argument(
         "--transcription", "-t",
-        choices=["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+        choices=["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
         help=(
-            "Transcription method: 1=tiny, 2=base, 3=small, 4=medium, 5=large "
-            "(local Whisper); 6=gemini-flash, 7=gemini-pro, 8=claude-sonnet, 9=claude-opus (API)"
+            "Transcription method: 1=tiny, 2=base, 3=small, 4=medium, 5=large, "
+            "10=large-v3-turbo (local Whisper); 6=gemini-flash, 7=gemini-pro, 8=claude-sonnet, 9=claude-opus (API)"
         ),
     )
 
@@ -110,7 +111,7 @@ def select_transcription_method(config: Dict[str, Any]) -> str:
     print("TRANSCRIPTION METHOD")
     print("=" * 60)
     print("\nLocal Whisper (free, runs on your machine):")
-    for key in ["1", "2", "3", "4", "5"]:
+    for key in ["1", "2", "3", "4", "5", "10"]:
         m = TRANSCRIPTION_METHODS[key]
         print(f"  {key}. {m['name']:8} - {m['quality']:10} quality, {m['speed']}")
 
@@ -121,7 +122,7 @@ def select_transcription_method(config: Dict[str, Any]) -> str:
         print(f"  {key}. {m['name']:12} - {m['quality']:10} quality, {m['speed']}, {cost}")
 
     print(f"\nCurrent: {TRANSCRIPTION_METHODS[current]['name']}")
-    choice = input(f"Select [1-9] (default: {current}): ").strip()
+    choice = input(f"Select [1-10] (default: {current}): ").strip()
 
     if choice in TRANSCRIPTION_METHODS:
         config["transcription_method"] = choice

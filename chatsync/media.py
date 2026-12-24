@@ -1,0 +1,90 @@
+"""Transcribe voice and video notes and describe photos of synced messages.
+
+common loads Whisper and torch, so it is imported only when there is work for
+it: a sync of text messages stays light. That also keeps common the only place
+that lists the transcription methods.
+"""
+
+import json
+import os
+from pathlib import Path
+
+from .store import Message
+
+
+def method_key_for(value: str) -> str:
+    """Return the TRANSCRIPTION_METHODS key for a key or a model name."""
+    from common import TRANSCRIPTION_METHODS
+
+    if value in TRANSCRIPTION_METHODS:
+        return value
+    for key, method in TRANSCRIPTION_METHODS.items():
+        if method["name"] == value:
+            return key
+    raise ValueError(f"unknown transcription method: {value!r}")
+
+
+def _cached_filenames(chat_dir: Path) -> set[str]:
+    """Filenames that common.transcribe_media will answer from its cache."""
+    try:
+        with open(chat_dir / "transcriptions.json", encoding="utf-8") as f:
+            return set(json.load(f))
+    except (OSError, ValueError):  # common ignores an unreadable cache too
+        return set()
+
+
+def _transcribe(pending: list[dict], chat_dir: Path, transcription: str) -> int:
+    import common
+
+    key = method_key_for(transcription)
+    method = common.TRANSCRIPTION_METHODS[key]
+    if method["type"] == "api":
+        # common would prompt for a missing key, and a sync runs unattended.
+        variable = f"{method['provider'].upper()}_API_KEY"
+        if not os.environ.get(variable):
+            raise ValueError(f"{variable} must be set to use {method['name']}")
+
+    cached = _cached_filenames(chat_dir)
+    common.transcribe_media([{"media": m} for m in pending], str(chat_dir),
+                            {"transcription_method": key})
+
+    new = 0
+    for media in pending:
+        duration = common.get_audio_duration(media["path"])
+        if duration:  # 0.0 means ffprobe could not tell
+            media["duration"] = duration
+        if not media.get("transcription"):
+            continue
+        if media["filename"] in cached:
+            # The cache does not record which model made the transcript.
+            media.setdefault("transcription_model", "unknown")
+        else:
+            media["transcription_model"] = method["name"]
+            new += 1
+    return new
+
+
+def process_media(messages: list[Message], chat_dir: Path, transcription: str,
+                  describe: bool) -> int:
+    """Fill in missing transcripts and descriptions in the messages' media.
+
+    Media that already has a result is left alone: common would overwrite it,
+    with None if a new attempt failed. chat_dir holds the caches. Return the
+    number of new transcriptions.
+    """
+    media = [m.media for m in messages if m.media]
+    audio = [m for m in media
+             if m["type"] in ("voice", "video") and not m.get("transcription")]
+    photos = [m for m in media
+              if describe and m["type"] == "photo" and not m.get("description")]
+    if not audio and not photos:
+        return 0
+
+    chat_dir = Path(chat_dir)
+    chat_dir.mkdir(parents=True, exist_ok=True)
+    new = _transcribe(audio, chat_dir, transcription) if audio else 0
+    if photos:
+        import common
+
+        common.describe_images([{"media": m} for m in photos], str(chat_dir))
+    return new

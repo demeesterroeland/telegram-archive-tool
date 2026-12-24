@@ -198,6 +198,7 @@ Choose at startup with `--transcription` / `-t`:
 | `3` | small | Medium | Good — recommended for Dutch |
 | `4` | medium | Slow | Very Good |
 | `5` | large | Slowest | Best |
+| `10` | large-v3-turbo | Fast | Best |
 
 ### Cloud API (requires API key)
 
