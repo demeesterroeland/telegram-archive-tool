@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync the configured chats hourly
+
+[Timer]
+OnCalendar=hourly
+OnStartupSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

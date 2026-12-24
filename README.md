@@ -14,7 +14,7 @@ Export Telegram, Signal, and WhatsApp chat history to a browsable HTML archive w
 
 ## Requirements
 
-- **Python 3.8+**
+- **Python 3.8+** (the [daily sync](#daily-sync) needs **3.11+**)
 - **ffmpeg** (for audio extraction)
 
 ### Install ffmpeg
@@ -172,6 +172,85 @@ python social-archive.py --platform whatsapp \
 
 ---
 
+## Daily sync
+
+`sync` brings a fixed set of Signal and Telegram chats up to date without asking anything: it fetches new messages, transcribes new voice and video notes, and writes one Markdown file per chat. A systemd user timer can run it hourly. It is Linux only and needs Python 3.11+.
+
+### Config file
+
+The config holds real names, so keep it **outside this repo**. Pass its path with `--config <path>` or in the `CHAT_ARCHIVE_SYNC_CONFIG` environment variable.
+
+```toml
+output_dir = "~/private-notes/chats"   # absolute, or starting with ~
+transcription = "large-v3-turbo"       # default: local Whisper
+describe_images = true                 # default
+window_days = 7                        # default: how far back to look for edits and deletions
+telegram_session = "my_account"        # required if there is a Telegram chat
+
+[[chat]]
+platform = "signal"
+name = "Alice"                         # contact name as `sigexport --list-chats` prints it
+slug = "alice"                         # -> <output_dir>/alice.md (a-z, 0-9 and -)
+
+[[chat]]
+platform = "telegram"
+name = "Bob"                           # username, id or exact name
+slug = "bob"
+```
+
+`transcription` takes a key or a name from [Transcription Options](#transcription-options).
+
+A Signal chat whose name contains a comma cannot be synced: `sigexport` separates the names with commas. A contact and a group (or two contacts) with the same name fail with `ambiguous chat name` until one of them is renamed in Signal.
+
+For Telegram, log in once interactively first (`./run.sh --platform telegram`), because `sync` never asks for a code.
+
+### First run
+
+Run the first sync by hand, before installing the timer. The first full export and its transcriptions can take long, and the timer's service is stopped after 2 hours.
+
+```bash
+./run.sh sync --config ~/private-notes/sync.toml
+```
+
+### Install the timer
+
+```bash
+scripts/install-sync-timer.sh ~/private-notes/sync.toml
+```
+
+The sync then runs every hour and shortly after login, as long as you are logged in (Signal needs the unlocked keyring). The units in `~/.config/systemd/user/` point at this checkout and its `venv`, so run the script again after moving either the repo or the config file.
+
+```bash
+systemctl --user list-timers chat-archive-sync.timer   # next run
+scripts/install-sync-timer.sh --uninstall              # remove the timer
+```
+
+To only write the unit files into `<dir>`, without installing anything:
+
+```bash
+scripts/install-sync-timer.sh --dest <dir> ~/private-notes/sync.toml
+```
+
+### Log and run report
+
+- Each run appends a short report to `sync-log.md` in the **parent** folder of `output_dir`: per chat the new, edited, deleted and transcribed messages, or the error.
+- The journal has the same report, plus counts and errors: `journalctl --user -u chat-archive-sync.service`. Transcripts and descriptions are not printed there.
+- If a chat fails, the run sends a desktop notification and exits with status 1. The other chats are still synced.
+- A config error, or a run stopped by the service after 2 hours (`TimeoutStartSec`), adds **no line to `sync-log.md`**: look in the journal. A config error also sends a notification; a stopped run does not.
+- A Telegram attachment that fails to download leaves `[media download failed]` on the message and is reported as `media download failed: <n>`. Later runs try again as long as the message is within `window_days`.
+
+### What is not archived
+
+A message keeps one attachment. A Signal message with more gets `[+1 more attachment not archived]`, and an attachment `sigexport` could not export gets `[attachment could not be exported]`.
+
+`sigexport` gives no message IDs, so Signal messages are told apart by timestamp, sender and order. Two messages from the same sender in the same millisecond, or in the repeated hour when summer time ends, may be confused with each other.
+
+### Limits of capturing deleted messages (Signal)
+
+Signal Desktop removes a message from its database when it processes a "delete for everyone". The hourly sync can only capture a message if Signal Desktop was **running and connected** while the message existed, and the sync ran before the delete arrived. When the laptop was off or Signal Desktop was closed, the message and its deletion arrive together at the next start, and the message is never stored. Keeping Signal Desktop running (autostart it at login, which is recommended) improves the capture rate. This is best effort.
+
+---
+
 ## Output
 
 Writes to `archive/<platform>/output/<chat-name>/`:
@@ -198,6 +277,7 @@ Choose at startup with `--transcription` / `-t`:
 | `3` | small | Medium | Good — recommended for Dutch |
 | `4` | medium | Slow | Very Good |
 | `5` | large | Slowest | Best |
+| `10` | large-v3-turbo | Fast | Best |
 
 ### Cloud API (requires API key)
 

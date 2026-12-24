@@ -28,6 +28,7 @@ TRANSCRIPTION_METHODS = {
     "7": {"name": "gemini-pro",    "type": "api",   "speed": "Medium",           "quality": "Excellent", "provider": "gemini"},
     "8": {"name": "claude-sonnet", "type": "api",   "speed": "Medium",           "quality": "Excellent", "provider": "openrouter"},
     "9": {"name": "claude-opus",   "type": "api",   "speed": "Slower",           "quality": "Best",      "provider": "openrouter"},
+    "10": {"name": "large-v3-turbo", "type": "local", "speed": "Fast",            "quality": "Best"},
 }
 
 DEFAULT_METHOD = "3"
@@ -87,10 +88,10 @@ def add_transcription_arg(parser: Any) -> None:
     """Add --transcription / -t argument to an argparse ArgumentParser."""
     parser.add_argument(
         "--transcription", "-t",
-        choices=["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+        choices=["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
         help=(
-            "Transcription method: 1=tiny, 2=base, 3=small, 4=medium, 5=large "
-            "(local Whisper); 6=gemini-flash, 7=gemini-pro, 8=claude-sonnet, 9=claude-opus (API)"
+            "Transcription method: 1=tiny, 2=base, 3=small, 4=medium, 5=large, "
+            "10=large-v3-turbo (local Whisper); 6=gemini-flash, 7=gemini-pro, 8=claude-sonnet, 9=claude-opus (API)"
         ),
     )
 
@@ -110,7 +111,7 @@ def select_transcription_method(config: Dict[str, Any]) -> str:
     print("TRANSCRIPTION METHOD")
     print("=" * 60)
     print("\nLocal Whisper (free, runs on your machine):")
-    for key in ["1", "2", "3", "4", "5"]:
+    for key in ["1", "2", "3", "4", "5", "10"]:
         m = TRANSCRIPTION_METHODS[key]
         print(f"  {key}. {m['name']:8} - {m['quality']:10} quality, {m['speed']}")
 
@@ -121,7 +122,7 @@ def select_transcription_method(config: Dict[str, Any]) -> str:
         print(f"  {key}. {m['name']:12} - {m['quality']:10} quality, {m['speed']}, {cost}")
 
     print(f"\nCurrent: {TRANSCRIPTION_METHODS[current]['name']}")
-    choice = input(f"Select [1-9] (default: {current}): ").strip()
+    choice = input(f"Select [1-10] (default: {current}): ").strip()
 
     if choice in TRANSCRIPTION_METHODS:
         config["transcription_method"] = choice
@@ -224,7 +225,7 @@ def detect_language(file_path: str, model_size: str = "base") -> Optional[str]:
         print(f"  Detecting language from: {os.path.basename(file_path)}")
         audio = whisper.load_audio(file_path)
         audio = whisper.pad_or_trim(audio)
-        mel = whisper.log_mel_spectrogram(audio, n_mels=80).to(model.device)
+        mel = whisper.log_mel_spectrogram(audio, n_mels=model.dims.n_mels).to(model.device)
         _, probs = model.detect_language(mel)
         detected = max(probs, key=probs.get)
         print(f"  Detected language: {detected} ({probs[detected]*100:.1f}% confidence)")
@@ -380,7 +381,8 @@ def transcribe_media(messages: List[Dict[str, Any]], output_dir: str, config: Di
                 except Exception:
                     pass
 
-            if m["transcription"]:
+            # "" is cached too, or a silent recording is redone every run.
+            if m["transcription"] is not None:
                 existing_transcriptions[m["filename"]] = m["transcription"]
                 preview = m["transcription"][:100] + ("..." if len(m["transcription"]) > 100 else "")
                 print(f"  → {preview}")

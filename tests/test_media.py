@@ -1,0 +1,226 @@
+import argparse
+import json
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from chatsync.media import method_key_for, process_media
+from chatsync.store import Message
+
+
+def msg(key, media=None, text=""):
+    return Message(key, datetime(2026, 1, 5, 12, 0).astimezone(), "Alice", text, media)
+
+
+def media(filename, kind="voice", **extra):
+    return {"type": kind, "path": f"/invented/{filename}", "filename": filename,
+            **extra}
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    """Replace everything in common that runs a model or ffprobe."""
+    import common
+
+    calls = {"transcribe": [], "describe": [], "config": None}
+
+    def transcribe(messages, output_dir, config):
+        calls["config"] = config
+        for m in (x["media"] for x in messages):
+            calls["transcribe"].append(m["filename"])
+            m["transcription"] = None if "broken" in m["filename"] else "hello"
+
+    def describe(messages, output_dir, language=None):
+        for m in (x["media"] for x in messages):
+            calls["describe"].append(m["filename"])
+            m["description"] = "a cat"
+
+    monkeypatch.setattr(common, "transcribe_media", transcribe)
+    monkeypatch.setattr(common, "describe_images", describe)
+    monkeypatch.setattr(common, "get_audio_duration", lambda path: 12.5)
+    return calls
+
+
+def test_method_key_for_name_and_key():
+    assert method_key_for("large-v3-turbo") == "10"
+    assert method_key_for("10") == "10"
+    with pytest.raises(ValueError):
+        method_key_for("foo")
+
+
+def test_cli_accepts_the_turbo_key():
+    import common
+
+    parser = argparse.ArgumentParser()
+    common.add_transcription_arg(parser)
+    assert parser.parse_args(["-t", "10"]).transcription == "10"
+
+
+def test_menu_offers_the_turbo_option(monkeypatch, capsys):
+    import common
+
+    monkeypatch.setattr("builtins.input", lambda prompt: "10")
+    monkeypatch.setattr(common, "save_config", lambda config: None)
+    assert common.select_transcription_method({}) == "10"
+    assert "large-v3-turbo" in capsys.readouterr().out
+
+
+def test_process_media_sets_model_on_new_only(tmp_path, calls):
+    (tmp_path / "transcriptions.json").write_text(json.dumps({"old.ogg": "hello"}))
+    messages = [msg("k1", media("old.ogg")), msg("k2", media("new.ogg"))]
+
+    assert process_media(messages, tmp_path, "large-v3-turbo", False) == 1
+
+    assert [m.media["transcription_model"] for m in messages] == [
+        "unknown", "large-v3-turbo"]
+    assert [m.media["duration"] for m in messages] == [12.5, 12.5]
+    assert calls["config"] == {"transcription_method": "10"}
+
+
+def test_process_media_keeps_stored_results(tmp_path, calls):
+    stored = media("done.ogg", transcription="words", transcription_model="small",
+                   duration=3.0)
+    photo = media("done.jpg", "photo", description="a dog")
+    messages = [msg("k1", dict(stored)), msg("k2", dict(photo))]
+
+    assert process_media(messages, tmp_path, "10", True) == 0
+
+    assert [m.media for m in messages] == [stored, photo]
+    assert calls["transcribe"] == calls["describe"] == []
+
+
+def test_process_media_failed_transcription_has_no_model(tmp_path, calls):
+    messages = [msg("k1", media("broken.mp4", "video"))]
+
+    assert process_media(messages, tmp_path, "10", False) == 0
+
+    assert "transcription_model" not in messages[0].media
+
+
+def test_process_media_unknown_duration_is_left_out(tmp_path, calls, monkeypatch):
+    import common
+
+    monkeypatch.setattr(common, "get_audio_duration", lambda path: 0.0)
+    messages = [msg("k1", media("new.ogg"))]
+
+    process_media(messages, tmp_path, "10", False)
+
+    assert "duration" not in messages[0].media
+
+
+@pytest.mark.parametrize("describe", [True, False])
+def test_process_media_describes_photos_on_request(tmp_path, calls, describe):
+    messages = [msg("k1", media("cat.jpg", "photo"))]
+
+    assert process_media(messages, tmp_path, "10", describe) == 0
+
+    assert messages[0].media.get("description") == ("a cat" if describe else None)
+    assert calls["transcribe"] == []
+
+
+def test_process_media_api_without_key_does_not_prompt(tmp_path, calls, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        process_media([msg("k1", media("new.ogg"))], tmp_path, "gemini-flash", False)
+
+    assert calls["transcribe"] == []
+
+
+def test_process_media_text_only_does_not_import_common(tmp_path):
+    code = """
+import sys
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from pathlib import Path
+from types import SimpleNamespace
+from chatsync.media import process_media
+from chatsync.store import Message
+now = datetime.now().astimezone()
+document = {"type": "document", "path": "/invented/a.pdf", "filename": "a.pdf"}
+messages = [Message("k1", now, "Alice", "hi"), Message("k2", now, "Bob", "", document)]
+assert process_media(messages, Path(sys.argv[1]), "large-v3-turbo", True) == 0
+assert "common" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=Path(__file__).parents[1],
+                   check=True)
+
+
+def test_detect_language_uses_the_model_mel_count(monkeypatch):
+    import common
+
+    seen = {}
+
+    class Mel:
+        def to(self, device):
+            return self
+
+    def log_mel_spectrogram(audio, n_mels):
+        seen["n_mels"] = n_mels
+        return Mel()
+
+    model = SimpleNamespace(dims=SimpleNamespace(n_mels=128), device="cpu",
+                            detect_language=lambda mel: (None, {"nl": 0.9}))
+    monkeypatch.setattr(common, "whisper", SimpleNamespace(
+        load_audio=lambda path: "audio", pad_or_trim=lambda audio: audio,
+        log_mel_spectrogram=log_mel_spectrogram))
+    monkeypatch.setattr(common, "load_whisper_model", lambda size: model)
+
+    assert common.detect_language("/invented/a.ogg", "large-v3-turbo") == "nl"
+    assert seen["n_mels"] == 128
+
+
+def test_process_media_prints_no_content(tmp_path, capsys, monkeypatch):
+    """The real common functions, with only the models faked."""
+    import common
+
+    monkeypatch.setattr(common, "detect_language", lambda path, size: "nl")
+    monkeypatch.setattr(common, "transcribe_audio",
+                        lambda path, size, language=None: "SECRET words")
+
+    def describe(path, language=None):
+        print(f"  Describing: {path}")
+        return "SECRET picture"
+
+    monkeypatch.setattr(common, "describe_image", describe)
+    monkeypatch.setattr(common, "get_audio_duration", lambda path: 1.0)
+    messages = [msg("k1", media("SECRET-name.ogg")),
+                msg("k2", media("SECRET-name.jpg", "photo"))]
+
+    assert process_media(messages, tmp_path, "10", True) == 1
+
+    out, err = capsys.readouterr()
+    assert "SECRET" not in out + err
+    assert "1 transcribed" in out and "1 described" in out
+    assert messages[0].media["transcription"] == "SECRET words"
+    assert messages[1].media["description"] == "SECRET picture"
+
+
+def test_silent_recording_is_transcribed_only_once(tmp_path, monkeypatch):
+    """The real common cache, with only the models faked."""
+    import common
+
+    runs = []
+    monkeypatch.setattr(common, "detect_language", lambda path, size: "nl")
+    monkeypatch.setattr(common, "transcribe_audio",
+                        lambda path, size, language=None: runs.append(path) or "")
+    monkeypatch.setattr(common, "get_audio_duration", lambda path: 1.0)
+    messages = [msg("k1", media("silent.ogg"))]
+
+    assert process_media(messages, tmp_path, "10", False) == 1
+    assert process_media(messages, tmp_path, "10", False) == 0
+    # A new message with the same file is answered from the cache.
+    again = [msg("k2", media("silent.ogg"))]
+    assert process_media(again, tmp_path, "10", False) == 0
+
+    assert len(runs) == 1
+    assert messages[0].media["transcription"] == ""
+    assert messages[0].media["transcription_model"] == "large-v3-turbo"
+    assert again[0].media["transcription"] == ""
+    cache = json.loads((tmp_path / "transcriptions.json").read_text())
+    assert cache == {"silent.ogg": ""}

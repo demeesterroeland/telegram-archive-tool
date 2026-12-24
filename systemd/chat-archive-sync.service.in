@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync the configured chats into Markdown
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO@
+ExecStart="@PYTHON@" "@REPO@/social-archive.py" sync --config "@CONFIG@"
+Nice=10
+# Backstop for a stuck sync: the timer does not start a second run meanwhile.
+TimeoutStartSec=2h

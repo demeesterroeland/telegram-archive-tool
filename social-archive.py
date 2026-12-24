@@ -8,20 +8,33 @@ Usage:
   python social-archive.py --platform telegram  [--chat NAME] [--session NAME] [--start-date DATE] [--end-date DATE] [--limit N]
   python social-archive.py --platform whatsapp  [--chat NAME] [--export-dir DIR]
   python social-archive.py           # fully interactive
+  python social-archive.py sync      --config FILE      # unattended, see sync --help
 """
 
 import argparse
 import asyncio
 import json
-import mimetypes
 import os
-import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+# Dispatched before the imports below: common loads Whisper and torch, which a
+# sync of text messages must not wait for.
+if __name__ == "__main__" and sys.argv[1:2] == ["sync"]:
+    from chatsync.cli import main as sync_main
+
+    sys.exit(sync_main(sys.argv[2:]))
+
+from chatsync.signal_source import (
+    SIGNAL_SOURCE_CANDIDATES,
+    build_text,
+    detect_signal_source,
+    first_media,
+)
+from chatsync.telegram_source import download_media_tg, get_sender_name
 from common import (
     MEDIA_DIR,
     OUTPUT_FILE,
@@ -33,6 +46,8 @@ from common import (
     resolve_transcription,
     transcribe_media,
 )
+
+REPO_ROOT = Path(__file__).resolve().parent
 
 # ─── Signal constants ────────────────────────────────────────────────────────
 
@@ -421,17 +436,6 @@ def run_whatsapp(args) -> None:
 
 # ─── Signal helpers ──────────────────────────────────────────────────────────
 
-def detect_media_type(filename: str) -> str:
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext in ("png", "jpg", "jpeg", "gif", "tif", "tiff", "webp"):
-        return "photo"
-    elif ext in ("m4a", "aac", "ogg", "oga", "mp3", "wav"):
-        return "voice"
-    elif ext in ("mp4", "mov", "avi", "mkv"):
-        return "video"
-    return "document"
-
-
 def load_signal_export(chat_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[int, str]]:
     data_json = chat_dir / "data.json"
     if not data_json.exists():
@@ -459,43 +463,8 @@ def load_signal_export(chat_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[int, 
                     next_other_id += 1
                 sid = sender_name_to_id[sender]
 
-            text_parts = []
-            quote = (raw.get("quote") or "").strip()
-            if quote:
-                text_parts.append(f"> {quote}")
-            body = (raw.get("body") or "").strip()
-            if body:
-                text_parts.append(body)
-            sticker = (raw.get("sticker") or "").strip()
-            if sticker:
-                text_parts.append(f"[Sticker: {sticker}]")
-            reactions = raw.get("reactions") or []
-            if reactions:
-                parts = []
-                for r in reactions:
-                    if isinstance(r, list) and len(r) >= 2:
-                        parts.append(f"{r[0]}: {r[1]}")
-                    elif isinstance(r, dict) and r.get("name") and r.get("emoji"):
-                        parts.append(f'{r["name"]}: {r["emoji"]}')
-                if parts:
-                    text_parts.append("(" + ", ".join(parts) + ")")
-            text = "\n".join(text_parts)
-
-            media: Optional[Dict[str, Any]] = None
-            for att in raw.get("attachments") or []:
-                att_path_str = (att.get("path") or "").replace("%20", " ")
-                if not att_path_str:
-                    continue
-                abs_path = chat_dir / att_path_str
-                if not abs_path.exists():
-                    continue
-                filename = abs_path.name
-                media = {
-                    "type": detect_media_type(filename),
-                    "path": str(abs_path),
-                    "filename": filename,
-                }
-                break
+            text = build_text(raw)
+            media = first_media(raw, chat_dir)
 
             messages.append({
                 "id": i,
@@ -512,23 +481,9 @@ def load_signal_export(chat_dir: Path) -> Tuple[List[Dict[str, Any]], Dict[int, 
     return messages, participants
 
 
-SIGNAL_SOURCE_CANDIDATES = [
-    Path.home() / ".config" / "Signal",                                               # standard deb/apt
-    Path.home() / ".var" / "app" / "org.signal.Signal" / "config" / "Signal",        # flatpak
-    Path.home() / "snap" / "signal-desktop" / "current" / ".config" / "Signal",      # snap
-    Path.home() / "Library" / "Application Support" / "Signal",                       # macOS
-]
-
-
-def detect_signal_source() -> Optional[Path]:
-    for candidate in SIGNAL_SOURCE_CANDIDATES:
-        if (candidate / "config.json").exists():
-            return candidate
-    return None
-
-
 def run_sigexport(export_dir: Path, source: Optional[str] = None) -> None:
-    if not shutil.which("sigexport"):
+    import importlib.util
+    if importlib.util.find_spec("sigexport") is None:
         print("Error: sigexport not found. Run:  pip install signal-export")
         sys.exit(1)
     export_dir.mkdir(parents=True, exist_ok=True)
@@ -542,7 +497,7 @@ def run_sigexport(export_dir: Path, source: Optional[str] = None) -> None:
             print("  Warning: could not auto-detect Signal config dir. Use --signal-source if export fails.")
 
     print(f"\nRunning sigexport → {export_dir}")
-    cmd = ["sigexport", "--overwrite", str(export_dir)]
+    cmd = [sys.executable, "-m", "sigexport", "--overwrite", str(export_dir)]
     if source:
         cmd += ["--source", source]
     result = subprocess.run(cmd, check=False)
@@ -640,65 +595,6 @@ def run_signal(args) -> None:
 
 
 # ─── Telegram helpers ─────────────────────────────────────────────────────────
-
-def get_sender_name(sender) -> str:
-    if hasattr(sender, "first_name"):
-        parts = [sender.first_name or ""]
-        if hasattr(sender, "last_name") and sender.last_name:
-            parts.append(sender.last_name)
-        return " ".join(parts).strip() or str(sender.id)
-    return str(sender.id)
-
-
-async def download_media_tg(client, message, media_dir: str) -> Optional[Dict[str, Any]]:
-    from telethon.tl.types import MessageMediaDocument, MessageMediaPhoto
-    try:
-        os.makedirs(media_dir, exist_ok=True)
-        media = message.media
-        sender_id = message.sender_id or 0
-
-        if isinstance(media, MessageMediaPhoto):
-            photo = media.photo
-            if not photo:
-                return None
-            date_str = datetime.fromtimestamp(photo.date.timestamp()).strftime("%Y%m%d")
-            filename = f"{date_str}_{photo.id}_{sender_id}_photo.jpg"
-            filepath = os.path.join(media_dir, filename)
-            if os.path.exists(filepath):
-                print(f"  Skipped (exists): {filename}")
-            else:
-                await client.download_media(message, filepath)
-                print(f"  Downloaded: {filename}")
-            return {"type": "photo", "path": filepath, "filename": filename}
-
-        elif isinstance(media, MessageMediaDocument):
-            doc = media.document
-            if not doc:
-                return None
-            mime_type = getattr(doc, "mime_type", "")
-            is_voice = "audio/ogg" in mime_type or "audio/oga" in mime_type
-            is_video = "video" in mime_type
-            ext = mimetypes.guess_extension(mime_type) or ""
-            media_type = "voice" if is_voice else ("video" if is_video else "file")
-            date_str = datetime.fromtimestamp(doc.date.timestamp()).strftime("%Y%m%d")
-            filename = f"{date_str}_{doc.id}_{sender_id}_{media_type}{ext}"
-            filepath = os.path.join(media_dir, filename)
-            if os.path.exists(filepath):
-                print(f"  Skipped (exists): {filename}")
-            else:
-                await client.download_media(message, filepath)
-                print(f"  Downloaded: {filename}")
-            return {
-                "type": "voice" if is_voice else ("video" if is_video else "document"),
-                "path": filepath,
-                "filename": filename,
-            }
-
-        return None
-    except Exception as e:
-        print(f"  Error downloading media: {e}")
-        return None
-
 
 async def download_messages_tg(client, entity, output_dir: str, limit=None, start_date=None, end_date=None):
     messages_data = []
@@ -861,7 +757,7 @@ async def run_telegram(args) -> None:
         if hasattr(entity, "last_name") and entity.last_name:
             chat_name += f" {entity.last_name}"
 
-        output_dir = Path("archive") / "telegram" / "output" / chat_name.replace("/", "_").replace("\\", "_")
+        output_dir = REPO_ROOT / "archive" / "telegram" / "output" / chat_name.replace("/", "_").replace("\\", "_")
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / MEDIA_DIR).mkdir(exist_ok=True)
 
