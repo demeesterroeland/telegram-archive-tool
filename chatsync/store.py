@@ -103,6 +103,8 @@ def merge(store: ChatStore, fetched: list[Message], window_start: datetime,
                 _mark_deleted(old, now)
                 result.deleted += 1
         else:
+            # Present at the source: an earlier absence-based deletion was wrong.
+            old.status, old.status_noticed = "active", None
             if new.text != old.text:
                 old.edits.append({"text": old.text, "noticed": now.isoformat()})
                 old.text = new.text

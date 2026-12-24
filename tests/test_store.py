@@ -127,3 +127,11 @@ def test_to_local_naive_and_utc():
     local = to_local(naive)
     assert local.tzinfo is not None
     assert local.replace(tzinfo=None) == naive
+
+
+def test_merge_reverts_deleted_message_that_is_fetched_again():
+    s = store(msg("k1", status="deleted", status_noticed=NOW))
+    result = merge(s, [msg("k1")], WINDOW, NOW + timedelta(hours=1))
+    assert s.messages[0].status == "active"
+    assert s.messages[0].status_noticed is None
+    assert (result.added, result.edited, result.deleted) == (0, 0, 0)
