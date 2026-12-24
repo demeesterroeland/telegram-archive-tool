@@ -18,6 +18,9 @@ SIGNAL_SOURCE_CANDIDATES = [
 ]
 
 
+EXPORT_TIMEOUT = 900  # seconds
+
+
 class SignalExportError(Exception):
     pass
 
@@ -41,10 +44,11 @@ def detect_media_type(filename: str) -> str:
 
 
 def run_sigexport_for(chats: list[str], dest: Path, start: Optional[datetime],
-                      source: Optional[Path]) -> None:
+                      source: Optional[Path], include_empty: bool = False) -> None:
     """Export the named chats into dest, which must not exist yet.
 
     chats are contact or group names as `sigexport --list-chats` prints them.
+    With include_empty a chat without messages still gets a folder.
     """
     # Without --overwrite sigexport leaves an existing folder alone and exits 0,
     # which would look like a successful export.
@@ -52,12 +56,20 @@ def run_sigexport_for(chats: list[str], dest: Path, start: Optional[datetime],
         raise SignalExportError(f"export folder already exists: {dest}")
     cmd = [sys.executable, "-m", "sigexport", str(dest),
            "--chats", ",".join(chats), "--no-html", "--no-stickers"]
+    if include_empty:
+        cmd.append("--include-empty")
     if start:
         cmd += ["--start", start.isoformat()]
     source = source or detect_signal_source()
     if source:
         cmd += ["--source", str(source)]
-    returncode = subprocess.run(cmd, check=False).returncode
+    # Unattended: it must neither wait for input nor hang while holding the lock.
+    try:
+        returncode = subprocess.run(cmd, check=False, stdin=subprocess.DEVNULL,
+                                    timeout=EXPORT_TIMEOUT).returncode
+    except subprocess.TimeoutExpired:
+        raise SignalExportError(
+            f"sigexport timed out after {EXPORT_TIMEOUT} s") from None
     if returncode != 0:
         raise SignalExportError(f"sigexport failed (exit {returncode})")
 

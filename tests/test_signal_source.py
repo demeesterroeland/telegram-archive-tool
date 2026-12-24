@@ -119,3 +119,27 @@ def test_sigexport_refuses_existing_dest(monkeypatch, tmp_path):
     with pytest.raises(SignalExportError):
         run_sigexport_for(["Alice"], tmp_path, None, tmp_path)
     assert calls == []
+
+
+def test_sigexport_include_empty(monkeypatch, tmp_path):
+    calls = _fake_run(monkeypatch)
+
+    run_sigexport_for(["Alice"], tmp_path / "export", None, tmp_path,
+                      include_empty=True)
+
+    assert "--include-empty" in calls[0]
+
+
+def test_sigexport_cannot_wait_for_input_or_hang(monkeypatch, tmp_path):
+    seen = {}
+
+    def run(cmd, **kwargs):
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    with pytest.raises(SignalExportError, match="timed out"):
+        run_sigexport_for(["Alice"], tmp_path / "export", None, tmp_path)
+    assert seen["stdin"] is subprocess.DEVNULL
+    assert seen["timeout"] == 900

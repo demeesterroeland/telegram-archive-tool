@@ -1,0 +1,95 @@
+"""Sync every configured chat: fetch, merge, transcribe, render and save."""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable, Optional
+
+from chatsync.config import ChatConfig, SyncConfig
+from chatsync.markdown import write_chat
+from chatsync.media import process_media
+from chatsync.store import Message, load_store, merge, save_store
+from chatsync.telegram_source import ChatNotFound
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ARCHIVE_DIR = REPO_ROOT / "archive"
+
+# The deletion check needs a start; a first run fetches everything.
+_BEGINNING = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+@dataclass
+class ChatResult:
+    slug: str
+    added: int = 0
+    edited: int = 0
+    deleted: int = 0
+    transcribed: int = 0
+    error: Optional[str] = None
+
+
+def chat_dir(chat: ChatConfig) -> Path:
+    """Where the store, the media and the transcription caches of a chat live."""
+    return ARCHIVE_DIR / chat.platform / "output" / chat.slug
+
+
+def _describe(error: Exception, chat: ChatConfig) -> str:
+    if isinstance(error, ChatNotFound):
+        return f"chat not found: {chat.name}"
+    # One line, because the report has one line per chat.
+    return " ".join(f"{type(error).__name__}: {error}".split())
+
+
+def _sync_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
+               signal_fetch, telegram_fetch, result: ChatResult) -> None:
+    directory = chat_dir(chat)
+    store_path = directory / "store.json"
+    store = load_store(store_path, chat.platform, chat.name, chat.slug)
+    since = None
+    if store.last_sync:
+        since = min(store.last_sync, now) - timedelta(days=cfg.window_days)
+
+    # A failed fetch raises here, so the store and the Markdown stay as they are.
+    if chat.platform == "signal":
+        fetched = signal_fetch([chat], since)[chat.slug]
+    else:
+        fetched = telegram_fetch(chat, since)
+
+    merged = merge(store, fetched, since or _BEGINNING, now)
+    result.added = merged.added
+    result.edited = merged.edited
+    result.deleted = merged.deleted
+
+    try:
+        result.transcribed = process_media(
+            store.messages, directory, cfg.transcription, cfg.describe_images)
+    except Exception as e:
+        # The messages are worth keeping; media is retried on the next run.
+        result.error = _describe(e, chat)
+
+    write_chat(store, chat.name, now, directory,
+               cfg.output_dir / f"{chat.slug}.md")
+    store.last_sync = now
+    save_store(store, store_path)
+
+
+def run_sync(
+    cfg: SyncConfig,
+    now: datetime,
+    signal_fetch: Callable[[list[ChatConfig], Optional[datetime]],
+                           dict[str, list[Message]]],
+    telegram_fetch: Callable[[ChatConfig, Optional[datetime]], list[Message]],
+) -> list[ChatResult]:
+    """Sync all chats. A failure is recorded and the next chat continues.
+
+    now is timezone-aware. The fetchers get None for the full history.
+    """
+    results = []
+    for chat in cfg.chats:
+        result = ChatResult(chat.slug)
+        try:
+            _sync_chat(cfg, chat, now, signal_fetch, telegram_fetch, result)
+        except Exception as e:
+            result.error = _describe(e, chat)
+        results.append(result)
+    return results

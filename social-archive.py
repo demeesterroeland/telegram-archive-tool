@@ -8,6 +8,7 @@ Usage:
   python social-archive.py --platform telegram  [--chat NAME] [--session NAME] [--start-date DATE] [--end-date DATE] [--limit N]
   python social-archive.py --platform whatsapp  [--chat NAME] [--export-dir DIR]
   python social-archive.py           # fully interactive
+  python social-archive.py sync      --config FILE      # unattended, see sync --help
 """
 
 import argparse
@@ -19,6 +20,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+# Dispatched before the imports below: common loads Whisper and torch, which a
+# sync of text messages must not wait for.
+if __name__ == "__main__" and sys.argv[1:2] == ["sync"]:
+    from chatsync.cli import main as sync_main
+
+    sys.exit(sync_main(sys.argv[2:]))
 
 from chatsync.signal_source import (
     SIGNAL_SOURCE_CANDIDATES,
