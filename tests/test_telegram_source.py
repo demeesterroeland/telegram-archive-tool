@@ -252,3 +252,57 @@ def test_download_all_counts_failures(tmp_path, monkeypatch):
     pairs = [("ok", str(tmp_path / "a")), ("bad", str(tmp_path / "b"))]
     assert asyncio.run(ts.download_all(None, pairs)) == 1
     assert done == [str(tmp_path / "a")]
+
+
+def test_missing_media_of_stored_messages_is_queued(tmp_path, monkeypatch):
+    import chatsync.telegram_source as ts
+
+    def info(message, media_dir):
+        return {"type": "voice", "filename": f"{message.id}.ogg",
+                "path": str(Path(media_dir) / f"{message.id}.ogg")}
+
+    monkeypatch.setattr(ts, "media_info_tg", info)
+    old = SimpleNamespace(id=7, deactivated=True,
+                          migrated_to=SimpleNamespace(channel_id=2))
+    live = SimpleNamespace(id=2)
+    stored = {(2, 5): FakeMessage(5, media=object()),
+              (2, 6): FakeMessage(6, media=object()),
+              (7, 3): FakeMessage(3, media=object()),
+              (2, 9): FakeMessage(9, media=object())}
+    requests = []
+
+    class Client(FakeClient):
+        async def get_messages(self, entity, ids):
+            requests.append((entity.id, list(ids)))
+            # Message 8 was deleted: Telegram answers None.
+            return [stored.get((entity.id, i)) for i in ids]
+
+    client = Client(
+        entity_error=ValueError("not cached"),
+        dialogs=[SimpleNamespace(name="Bob", entity=live),
+                 SimpleNamespace(name="Bob", entity=old)],
+        by_entity={2: [FakeMessage(9, media=object())], 7: []})
+    (tmp_path / "6.ogg").write_bytes(b"already here")
+    downloads = []
+
+    asyncio.run(fetch_telegram(client, "Bob", tmp_path, NOW, downloads,
+                               ("tg:5", "tg:6", "tg:8", "tg:9", "tg:7:3",
+                                "tg:4:1")))
+
+    assert sorted(requests) == [(2, [5, 6, 8, 9]), (7, [3])]
+    # 9 is in the window and queued once; 6 is on disk; 4 is no source here.
+    assert sorted(path for _, path in downloads) == [
+        str(tmp_path / n) for n in ("3.ogg", "5.ogg", "9.ogg")]
+
+
+def test_missing_media_is_asked_in_batches_of_100(tmp_path, monkeypatch):
+    sizes = []
+
+    class Client(FakeClient):
+        async def get_messages(self, entity, ids):
+            sizes.append(len(ids))
+            return [None] * len(ids)
+
+    missing = tuple(f"tg:{i}" for i in range(1, 251))
+    asyncio.run(fetch_telegram(Client(), "Bob", tmp_path, None, [], missing))
+    assert sizes == [100, 100, 50]

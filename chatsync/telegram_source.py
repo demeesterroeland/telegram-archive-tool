@@ -162,9 +162,26 @@ async def _read(client, entity, media_dir: Path, since: Optional[datetime],
     return messages
 
 
+async def _queue_missing(client, entity, ids: list[int], media_dir: Path,
+                         downloads: list) -> None:
+    """Add the media of messages ids of entity to downloads if not on disk."""
+    queued = {path for _, path in downloads}
+    for start in range(0, len(ids), 100):  # Telegram's limit per request
+        found = await client.get_messages(entity, ids=ids[start:start + 100])
+        for message in found:
+            if message is None or not message.media:
+                continue  # deleted meanwhile, or no media any more
+            info = media_info_tg(message, str(media_dir))
+            if (info is not None and info["path"] not in queued
+                    and not os.path.exists(info["path"])):
+                downloads.append((message, info["path"]))
+                queued.add(info["path"])
+
+
 async def fetch_telegram(client, chat: str, media_dir: Path,
                          since: Optional[datetime],
-                         downloads: Optional[list] = None) -> list[Message]:
+                         downloads: Optional[list] = None,
+                         missing: tuple = ()) -> list[Message]:
     """Return the messages of chat from since onwards, newest first.
 
     since is timezone-aware; None means the full history. A group that was
@@ -174,12 +191,29 @@ async def fetch_telegram(client, chat: str, media_dir: Path,
     With a downloads list, media is not downloaded: (message, path) pairs of
     missing files are added to it for download_all, so the text is ready
     long before the files.
+
+    missing holds the keys of stored messages whose media file is not on
+    disk, e.g. after a sync was stopped during its downloads; with a
+    downloads list their media is queued too, even outside the window.
     """
     entity, predecessor = await _find_chat(client, chat)
     messages = await _read(client, entity, media_dir, since, "tg:", downloads)
     if predecessor is not None:
         messages += await _read(client, predecessor, media_dir, since,
                                 f"tg:{predecessor.id}:", downloads)
+    if downloads is not None and missing:
+        live, old = [], []
+        for key in missing:
+            parts = key.split(":")
+            if len(parts) == 2 and parts[1].isdigit():
+                live.append(int(parts[1]))
+            elif (len(parts) == 3 and predecessor is not None
+                  and parts[1] == str(predecessor.id) and parts[2].isdigit()):
+                old.append(int(parts[2]))
+        for source, numbers in ((entity, live), (predecessor, old)):
+            if numbers:
+                await _queue_missing(client, source, numbers, media_dir,
+                                     downloads)
     return messages
 
 

@@ -21,7 +21,7 @@ from chatsync.signal_source import (
     parse_signal_chat,
     run_sigexport_for,
 )
-from chatsync.store import Message, to_local
+from chatsync.store import Message, load_store, to_local
 from chatsync.telegram_source import ChatNotFound, download_all, fetch_telegram
 
 CONFIG_ENV = "CHAT_ARCHIVE_SYNC_CONFIG"
@@ -117,10 +117,15 @@ class TelegramFetcher:
                 self.error = e
                 raise
         downloads: list = []
+        directory = runner.chat_dir(self.archive_dir, chat)
+        stored = load_store(directory / "store.json", chat.platform,
+                            chat.name, chat.slug)
+        # Media a stopped sync never downloaded: fetch it again.
+        missing = tuple(m.key for m in stored.messages
+                        if m.media and not Path(m.media["path"]).exists())
         messages = self.loop.run(fetch_telegram(
-            self.client, chat.name,
-            runner.chat_dir(self.archive_dir, chat) / "media", since,
-            downloads))
+            self.client, chat.name, directory / "media", since,
+            downloads, missing))
         self.pending[chat.slug] = downloads
         return messages
 
