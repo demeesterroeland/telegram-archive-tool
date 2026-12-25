@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from chatsync.media import method_key_for, process_media
+from chatsync.media import apply_cached, method_key_for, process_media
 from chatsync.store import Message
 
 
@@ -319,3 +319,32 @@ def test_media_not_downloaded_yet_is_left_for_later(tmp_path, monkeypatch):
     here.write_bytes(b"x")
     assert _on_disk({"path": str(here)})
     assert not _on_disk({"path": str(tmp_path / "later.ogg")})
+
+
+def test_apply_cached_takes_remote_transcripts_without_a_model(tmp_path, calls):
+    from chatsync import remote
+
+    inbox = tmp_path / remote.INBOX
+    inbox.mkdir()
+    (inbox / "a2.ogg.json").write_text(json.dumps(
+        {"filename": "a2.ogg", "transcription": "far", "model": "remote-model"}))
+    messages = [msg("k1", media("a1.ogg")), msg("k2", media("a2.ogg")),
+                msg("k3", media("p.jpg", kind="photo"))]
+
+    assert apply_cached(messages, tmp_path) == 1
+    assert apply_cached(messages, tmp_path) == 0
+
+    assert messages[1].media["transcription"] == "far"
+    assert messages[1].media["transcription_model"] == "remote-model"
+    assert "transcription" not in messages[0].media
+    assert calls["transcribe"] == []
+
+
+def test_before_chunk_runs_before_every_chunk(tmp_path, calls):
+    messages = [msg(f"v{i}", media(f"v{i}.ogg")) for i in range(5)]
+    seen = []
+
+    process_media(messages, tmp_path, "large-v3-turbo", False, chunk=2,
+                  before_chunk=lambda: seen.append(len(calls["transcribe"])))
+
+    assert seen == [0, 2, 4]

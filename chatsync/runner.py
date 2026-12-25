@@ -8,7 +8,7 @@ from typing import Callable, Optional
 
 from chatsync.config import ChatConfig, SyncConfig
 from chatsync.markdown import write_chat
-from chatsync.media import process_media
+from chatsync.media import apply_cached, process_media
 from chatsync.store import (MEDIA_FAILED_NOTE, Message, load_store, merge,
                             save_store)
 from chatsync.telegram_source import ChatNotFound
@@ -43,10 +43,12 @@ def _describe(error: Exception, chat: ChatConfig) -> str:
 
 def _fetch_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
                 signal_fetch, telegram_fetch,
-                result: ChatResult) -> Callable[[], None]:
+                result: ChatResult):
     """Fetch and merge one chat and write its Markdown, media still pending.
 
-    Return the step that transcribes and describes its media.
+    Return two steps: one that transcribes and describes its media, taking
+    a callback to run before every chunk, and one that only takes in the
+    transcripts another machine made meanwhile.
     """
     directory = chat_dir(cfg.archive_dir, chat)
     store_path = directory / "store.json"
@@ -82,18 +84,23 @@ def _fetch_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
     # the transcripts can take hours, and they fill in chunk by chunk.
     save(pending=True)
 
-    def media() -> None:
+    def media(before_chunk: Optional[Callable[[], None]] = None) -> None:
         try:
             result.transcribed = process_media(
                 store.messages, directory, cfg.transcription,
-                cfg.describe_images, on_progress=lambda: save(pending=True))
+                cfg.describe_images, on_progress=lambda: save(pending=True),
+                before_chunk=before_chunk)
         except Exception as e:
             # The messages are worth keeping; media is retried on the next run.
             result.error = "; ".join(
                 filter(None, (result.error, _describe(e, chat))))
         save(pending=False)
 
-    return media
+    def refresh() -> None:
+        if apply_cached(store.messages, directory):
+            save(pending=True)
+
+    return media, refresh
 
 
 def run_sync(
@@ -147,9 +154,17 @@ def run_sync(
         if failed:
             result.error = "; ".join(filter(
                 None, (result.error, f"media download failed: {failed}")))
-    for chat, result, media in media_steps:
+    def refresh_others(current: str) -> None:
+        # A helper machine works on other chats too: show its results in
+        # their Markdown now, not when this loop reaches them. Only this
+        # process writes the stores, so this cannot race with the work.
+        for other, _, (_, refresh) in media_steps:
+            if other.slug != current:
+                refresh()
+
+    for chat, result, (media, _) in media_steps:
         try:
-            media()
+            media(before_chunk=lambda slug=chat.slug: refresh_others(slug))
         except Exception as e:
             result.error = "; ".join(
                 filter(None, (result.error, _describe(e, chat))))

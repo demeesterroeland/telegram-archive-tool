@@ -112,6 +112,26 @@ def _fill_from_cache(audio: list[dict], chat_dir: Path) -> tuple[list[dict], int
     return left, len(audio) - len(left)
 
 
+def _pending_audio(messages: list[Message]) -> list[dict]:
+    """Voice and video notes on disk that have no transcript yet."""
+    # A file whose download failed or is still to come is left for later.
+    return [m.media for m in messages
+            if m.media and m.media["type"] in ("voice", "video")
+            and m.media.get("transcription") is None and _on_disk(m.media)]
+
+
+def apply_cached(messages: list[Message], chat_dir: Path) -> int:
+    """Fill in transcripts another machine already made; return the count.
+
+    Loads no model: the sync calls this for the chats it is not working on,
+    so their Markdown shows the helper's results as they come in.
+    """
+    audio = _pending_audio(messages)
+    if not audio:
+        return 0
+    return _fill_from_cache(audio, Path(chat_dir))[1]
+
+
 def _on_disk(media: dict) -> bool:
     return (_REPO_ROOT / media["path"]).exists()
 
@@ -134,22 +154,22 @@ def _report(on_progress: Optional[Callable[[], None]]) -> None:
 def process_media(messages: list[Message], chat_dir: Path, transcription: str,
                   describe: bool,
                   on_progress: Optional[Callable[[], None]] = None,
-                  chunk: int = CHUNK) -> int:
+                  chunk: int = CHUNK,
+                  before_chunk: Optional[Callable[[], None]] = None) -> int:
     """Fill in missing transcripts and descriptions in the messages' media.
 
     Media that already has a result is left alone: common would overwrite it,
     with None if a new attempt failed. chat_dir holds the caches. Return the
     number of new transcriptions. on_progress is called after every chunk of
-    `chunk` files, so the caller can save the results so far.
+    `chunk` files, so the caller can save the results so far. before_chunk
+    is called before every chunk, e.g. to show results of other chats.
 
     Only counts are printed: what common prints quotes transcripts and
     descriptions, and the output of an unattended run lands in the journal.
     """
     # A file whose download failed or is still to come is left for later.
     media = [m.media for m in messages if m.media and _on_disk(m.media)]
-    audio = [m for m in media
-             if m["type"] in ("voice", "video")
-             and m.get("transcription") is None]
+    audio = _pending_audio(messages)
     photos = [m for m in media
               if describe and m["type"] == "photo" and not m.get("description")]
     if not audio and not photos:
@@ -167,6 +187,7 @@ def process_media(messages: list[Message], chat_dir: Path, transcription: str,
             _report(on_progress)
         if not remaining:
             break
+        _report(before_chunk)
         part, remaining = remaining[:chunk], remaining[chunk:]
         with redirect_stdout(io.StringIO()):
             new += _transcribe(part, chat_dir, transcription)
