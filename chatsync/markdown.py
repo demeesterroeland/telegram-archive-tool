@@ -33,8 +33,12 @@ def _url(media: dict) -> str:
     return (_REPO_ROOT / media["path"]).resolve().as_uri()
 
 
-def _media(media: dict) -> tuple[str, str]:
-    """Return the part on the message line and the quote below it, if any."""
+def _media(media: dict, pending: bool) -> tuple[str, str]:
+    """Return the part on the message line and the quote below it, if any.
+
+    pending: transcription and description have not run yet, so a missing
+    result is marked as still to come rather than as not available.
+    """
     url = _url(media)
     kind = media["type"]
     if kind in ("voice", "video"):
@@ -42,7 +46,8 @@ def _media(media: dict) -> tuple[str, str]:
         if media.get("duration") is not None:
             minutes, seconds = divmod(int(media["duration"]), 60)
             length = f" {minutes}:{seconds:02d}"
-        transcript = "Transcript: not available"
+        transcript = ("Transcript: pending (not transcribed yet)" if pending
+                      else "Transcript: not available")
         words = media.get("transcription")
         if words is not None:
             said = f'"{_escape(words)}"' if words else "(no speech detected)"
@@ -57,6 +62,8 @@ def _media(media: dict) -> tuple[str, str]:
         if media.get("description"):
             part += (": _image description (BLIP): "
                      f"{_escape(media['description'])}_")
+        elif pending:
+            part += ": _image description pending_"
         return part, ""
     return f"📎 file ([file]({url}))", ""
 
@@ -80,8 +87,8 @@ def _earlier(message: Message) -> str:
     return "; ".join(parts)
 
 
-def _message(message: Message) -> list[str]:
-    part, quote = _media(message.media) if message.media else ("", "")
+def _message(message: Message, pending: bool) -> list[str]:
+    part, quote = _media(message.media, pending) if message.media else ("", "")
     text = _escape(message.text) if message.text else ""
     body = " ".join(filter(None, (part, text)))
     if message.status == "deleted":
@@ -95,7 +102,7 @@ def _message(message: Message) -> list[str]:
 
 
 def render_chat(store: ChatStore, title: str, synced_at: datetime,
-                source_dir: Path) -> str:
+                source_dir: Path, pending: bool = False) -> str:
     lines = [
         f"# {title} ({store.platform.capitalize()})",
         "",
@@ -110,18 +117,18 @@ def render_chat(store: ChatStore, title: str, synced_at: datetime,
             day = date
             lines += [f"## {day.isoformat()}", ""]
         # The blank line keeps entries apart when the Markdown is rendered.
-        lines += [*_message(message), ""]
+        lines += [*_message(message, pending), ""]
     return "\n".join(lines)
 
 
 def write_chat(store: ChatStore, title: str, synced_at: datetime,
-               source_dir: Path, out_path: Path) -> None:
+               source_dir: Path, out_path: Path, pending: bool = False) -> None:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_name(out_path.name + ".tmp")
     # newline="\n": the same bytes on every platform.
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(render_chat(store, title, synced_at, source_dir))
+        f.write(render_chat(store, title, synced_at, source_dir, pending))
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, out_path)

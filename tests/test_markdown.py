@@ -188,3 +188,36 @@ def test_render_silent_voice_note_says_no_speech(tmp_path):
     assert ("\n> Transcript (automatic, Whisper large-v3-turbo; the audio is "
             "the source): (no speech detected)\n"
             in body(tmp_path, msg("", media=media)))
+
+
+def test_pending_media_is_marked_until_processed(tmp_path):
+    audio = tmp_path / "a.ogg"
+    voice = msg("", 10, media={"type": "voice", "path": str(audio),
+                               "filename": "a.ogg"})
+    photo = msg("", 11, media={"type": "photo", "path": str(audio),
+                               "filename": "a.ogg"})
+    store = ChatStore("signal", "Alice", "alice", None, None, [voice, photo])
+    when = datetime(2026, 12, 24, 9, 5).astimezone()
+
+    pending = render_chat(store, "Alice", when, tmp_path, pending=True)
+    done = render_chat(store, "Alice", when, tmp_path)
+
+    assert "> Transcript: pending (not transcribed yet)\n" in pending
+    assert "📷 photo ([file](" in pending
+    assert ": _image description pending_" in pending
+    assert "> Transcript: not available\n" in done
+    assert "Transcript: pending" not in done
+    assert "description pending" not in done
+
+
+def test_write_chat_passes_pending(tmp_path):
+    voice = msg("", 10, media={"type": "voice", "path": str(tmp_path / "a.ogg"),
+                               "filename": "a.ogg"})
+    store = ChatStore("signal", "Alice", "alice", None, None, [voice])
+    out = tmp_path / "out" / "alice.md"
+
+    write_chat(store, "Alice", datetime(2026, 12, 24, 9, 5).astimezone(),
+               tmp_path, out, pending=True)
+
+    assert "Transcript: pending" in out.read_text(encoding="utf-8")
+    assert not out.with_name("alice.md.tmp").exists()
