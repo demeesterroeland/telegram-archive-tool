@@ -21,6 +21,16 @@ import time
 from pathlib import Path
 
 SAMPLE_RATE = 16000
+# Shortest audio worth running a model on; less counts as no speech.
+MIN_SAMPLES = SAMPLE_RATE // 10
+
+
+class NoteError(Exception):
+    """This note cannot be done here; other notes can."""
+
+
+class GatewayError(Exception):
+    """The sync machine could not be reached or refused a command."""
 
 
 def ffmpeg_exe() -> str:
@@ -36,11 +46,16 @@ def load_audio(path: Path):
     """Decode to 16 kHz mono float32, as Whisper expects."""
     import numpy as np
 
-    raw = subprocess.run(
+    result = subprocess.run(
         [ffmpeg_exe(), "-nostdin", "-loglevel", "error", "-i", str(path),
          "-f", "s16le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-"],
-        check=True, capture_output=True).stdout
-    return np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
+        capture_output=True)
+    if result.returncode != 0:
+        if b"does not contain any stream" in result.stderr:
+            # A video without a sound track: nothing was said.
+            return np.zeros(0, np.float32)
+        raise NoteError(f"ffmpeg exit {result.returncode}")
+    return np.frombuffer(result.stdout, np.int16).astype(np.float32) / 32768.0
 
 
 class OpenAIWhisper:
@@ -54,6 +69,8 @@ class OpenAIWhisper:
         self.label = model
 
     def transcribe(self, audio) -> str:
+        if len(audio) < MIN_SAMPLES:
+            return ""
         return self.model.transcribe(audio, fp16=False)["text"].strip()
 
 
@@ -66,6 +83,8 @@ class FasterWhisper:
         self.label = f"faster-whisper {model} {compute_type}"
 
     def transcribe(self, audio) -> str:
+        if len(audio) < MIN_SAMPLES:
+            return ""
         segments, _ = self.model.transcribe(audio)
         return "".join(s.text for s in segments).strip()
 
@@ -81,7 +100,7 @@ class Gateway:
                                 stdout=out or subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=3600)
         if result.returncode != 0:
-            raise RuntimeError(f"{words[0]} failed: "
+            raise GatewayError(f"{words[0]} failed: "
                                f"{result.stderr.decode(errors='replace').strip()}")
         return result.stdout or b""
 
@@ -96,7 +115,14 @@ def work_one(gateway: Gateway, engine, scratch: Path) -> bool:
     try:
         with open(path, "wb") as f:
             gateway.run("get", note_id, out=f)
-        text = engine.transcribe(load_audio(path))
+        try:
+            text = engine.transcribe(load_audio(path))
+        except Exception as e:
+            # Keep the claim: the gateway gives this note to no one for a
+            # while, so the next call gets another note instead of this one.
+            print(f"{time.strftime('%H:%M')} skipped {note_id}: "
+                  f"{type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            return True
         gateway.run("put", note_id, engine.label, data=text.encode("utf-8"))
     except BaseException:
         try:
