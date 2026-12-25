@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 
 from chatsync.config import ChatConfig, SyncConfig
@@ -108,15 +109,29 @@ def run_sync(
     last chat should not wait hours for the transcripts of the first.
     now is timezone-aware. The fetchers get None for the full history.
     """
-    results, media_steps = [], []
-    for chat in cfg.chats:
-        result = ChatResult(chat.slug)
-        try:
-            media_steps.append((chat, result, _fetch_chat(
-                cfg, chat, now, signal_fetch, telegram_fetch, result)))
-        except Exception as e:
-            result.error = _describe(e, chat)
-        results.append(result)
+    def fetch(chats):
+        steps = []
+        for chat in chats:
+            result = ChatResult(chat.slug)
+            media = None
+            try:
+                media = _fetch_chat(cfg, chat, now, signal_fetch,
+                                    telegram_fetch, result)
+            except Exception as e:
+                result.error = _describe(e, chat)
+            steps.append((chat, result, media))
+        return steps
+
+    # Signal and Telegram are separate sources: fetch them at the same time.
+    signal_chats = [c for c in cfg.chats if c.platform == "signal"]
+    other_chats = [c for c in cfg.chats if c.platform != "signal"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        signal_steps = pool.submit(fetch, signal_chats)
+        steps = fetch(other_chats) + signal_steps.result()
+    order = {chat.slug: i for i, chat in enumerate(cfg.chats)}
+    steps.sort(key=lambda step: order[step[0].slug])
+    results = [result for _, result, _ in steps]
+    media_steps = [step for step in steps if step[2] is not None]
     for chat, result, media in media_steps:
         try:
             media()
