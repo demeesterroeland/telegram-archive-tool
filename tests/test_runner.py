@@ -219,6 +219,36 @@ def test_missing_message_is_marked_deleted_inside_window(tmp_path):
     assert statuses == {"tg:1": "active", "tg:2": "deleted", "tg:3": "active"}
 
 
+def test_other_chats_take_in_remote_transcripts_during_the_media_work(
+        tmp_path, monkeypatch):
+    cfg = _config(tmp_path, BOB, ALICE)
+    order = []
+
+    def process(messages, chat_dir, transcription, describe, on_progress=None,
+                before_chunk=None):
+        order.append(("work", Path(chat_dir).name))
+        before_chunk()
+
+    def apply(messages, chat_dir):
+        order.append(("refresh", Path(chat_dir).name))
+        return 1 if Path(chat_dir).name == "alice" else 0
+
+    saved = []
+    monkeypatch.setattr(runner, "process_media", process)
+    monkeypatch.setattr(runner, "apply_cached", apply)
+    real_write = runner.write_chat
+    monkeypatch.setattr(runner, "write_chat",
+                        lambda store, *a: (saved.append(store.slug),
+                                           real_write(store, *a)))
+
+    runner.run_sync(cfg, DAY0, _signal, _telegram)
+
+    assert order == [("work", "bob"), ("refresh", "alice"),
+                     ("work", "alice"), ("refresh", "bob")]
+    # alice had a new transcript: written again between bob's chunks.
+    assert saved.count("alice") == 3 and saved.count("bob") == 2
+
+
 def test_media_failure_still_keeps_messages(tmp_path, monkeypatch):
     cfg = _config(tmp_path, BOB)
     monkeypatch.setattr(runner, "process_media",
@@ -234,7 +264,8 @@ def test_media_failure_still_keeps_messages(tmp_path, monkeypatch):
 def test_transcribed_count_and_arguments(tmp_path, monkeypatch):
     calls = []
 
-    def process(messages, chat_dir, transcription, describe, on_progress=None):
+    def process(messages, chat_dir, transcription, describe, on_progress=None,
+                before_chunk=None):
         calls.append((len(messages), chat_dir, transcription, describe))
         return 2
 
@@ -252,7 +283,8 @@ def test_markdown_and_store_are_written_before_media_processing(tmp_path, monkey
     out = cfg.output_dir / "bob.md"
     seen = []
 
-    def process(messages, chat_dir, transcription, describe, on_progress=None):
+    def process(messages, chat_dir, transcription, describe, on_progress=None,
+                before_chunk=None):
         # The text messages are readable before any transcription starts.
         seen.append(("before", out.read_text(encoding="utf-8"),
                      _store(tmp_path, BOB).last_sync))
@@ -281,7 +313,8 @@ def test_every_chat_has_its_text_before_any_media_work(tmp_path, monkeypatch):
     cfg = _config(tmp_path, BOB, ALICE)
     started = []
 
-    def process(messages, chat_dir, transcription, describe, on_progress=None):
+    def process(messages, chat_dir, transcription, describe, on_progress=None,
+                before_chunk=None):
         started.append({p.name for p in cfg.output_dir.glob("*.md")})
         return 0
 
@@ -323,7 +356,8 @@ def test_telegram_media_is_downloaded_after_every_text(tmp_path, monkeypatch):
         order.append(("download", sorted(p.name for p in cfg.output_dir.glob("*.md"))))
         return 2
 
-    def process(messages, chat_dir, transcription, describe, on_progress=None):
+    def process(messages, chat_dir, transcription, describe, on_progress=None,
+                before_chunk=None):
         order.append(("media", chat_dir.name))
         return 0
 
