@@ -13,7 +13,7 @@ import telethon
 from chatsync import cli, config, runner
 from chatsync.config import ChatConfig, SyncConfig
 from chatsync.signal_source import SignalExportError
-from chatsync.store import Message, load_store
+from chatsync.store import Message, load_store, save_store
 from chatsync.telegram_source import ChatNotFound
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -555,7 +555,7 @@ def _fake_telethon(monkeypatch, tmp_path, authorized=True):
         async def disconnect(self):
             self.connected = False
 
-    async def fetch(client, chat, media_dir, since, downloads=None):
+    async def fetch(client, chat, media_dir, since, downloads=None, missing=()):
         assert client.connected
         return [(chat, media_dir, since)]
 
@@ -646,7 +646,7 @@ def test_report_survives_disconnect_failure(tmp_path, monkeypatch, sandbox):
     monkeypatch.setattr(telethon.TelegramClient, "disconnect", disconnect)
     monkeypatch.setattr(cli, "fetch_signal", _signal)
 
-    async def fetch(client, chat, media_dir, since, downloads=None):
+    async def fetch(client, chat, media_dir, since, downloads=None, missing=()):
         return [_msg("tg:1", sender="Bob")]
 
     monkeypatch.setattr(cli, "fetch_telegram", fetch)
@@ -670,6 +670,33 @@ def test_failed_downloads_are_a_chat_error_and_messages_are_kept(tmp_path):
     assert (result.added, result.error) == (3, "media download failed: 2")
     assert len(_store(tmp_path, BOB).messages) == 3
     assert "look" in (cfg.output_dir / "bob.md").read_text(encoding="utf-8")
+
+
+def test_telegram_fetcher_asks_for_media_missing_on_disk(tmp_path, monkeypatch):
+    _fake_telethon(monkeypatch, tmp_path)
+    seen = []
+
+    async def fetch(client, chat, media_dir, since, downloads=None, missing=()):
+        seen.append(missing)
+        return []
+
+    monkeypatch.setattr(cli, "fetch_telegram", fetch)
+    cfg = _config(tmp_path, BOB)
+    here = tmp_path / "here.ogg"
+    here.write_bytes(b"x")
+    store = _store(tmp_path, BOB)
+    store.messages = [
+        _msg("tg:1", media={"type": "voice", "path": str(here), "filename": "here.ogg"}),
+        _msg("tg:2", media={"type": "voice", "path": str(tmp_path / "gone.ogg"),
+                            "filename": "gone.ogg"}),
+        _msg("tg:3")]
+    save_store(store, runner.chat_dir(cfg.archive_dir, BOB) / "store.json")
+    fetcher = cli.TelegramFetcher("test", cfg.archive_dir)
+
+    fetcher(BOB, None)
+    fetcher.close()
+
+    assert seen == [("tg:2",)]
 
 
 def test_telegram_missing_credentials(tmp_path):
