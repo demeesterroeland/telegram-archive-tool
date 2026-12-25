@@ -22,7 +22,7 @@ from chatsync.signal_source import (
     run_sigexport_for,
 )
 from chatsync.store import Message, to_local
-from chatsync.telegram_source import ChatNotFound, fetch_telegram
+from chatsync.telegram_source import ChatNotFound, download_all, fetch_telegram
 
 CONFIG_ENV = "CHAT_ARCHIVE_SYNC_CONFIG"
 SESSIONS_DIR = runner.REPO_ROOT / "sessions"
@@ -84,6 +84,7 @@ class TelegramFetcher:
         self.client = None
         self.error: Optional[Exception] = None
         self.loop = asyncio.Runner()
+        self.pending: dict[str, list] = {}  # slug -> media still to download
 
     async def _connect(self) -> None:
         from telethon import TelegramClient
@@ -115,9 +116,20 @@ class TelegramFetcher:
             except Exception as e:
                 self.error = e
                 raise
-        return self.loop.run(fetch_telegram(
+        downloads: list = []
+        messages = self.loop.run(fetch_telegram(
             self.client, chat.name,
-            runner.chat_dir(self.archive_dir, chat) / "media", since))
+            runner.chat_dir(self.archive_dir, chat) / "media", since,
+            downloads))
+        self.pending[chat.slug] = downloads
+        return messages
+
+    def download(self, chat: ChatConfig) -> int:
+        """Download the media the fetch of chat left out; return the failures."""
+        downloads = self.pending.pop(chat.slug, [])
+        if not downloads:
+            return 0
+        return self.loop.run(download_all(self.client, downloads))
 
     async def _disconnect(self) -> None:
         # Awaited here: without a running loop Telethon's disconnect() does not

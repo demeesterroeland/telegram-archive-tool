@@ -311,6 +311,32 @@ def test_signal_and_telegram_are_fetched_at_the_same_time(tmp_path):
     assert all(r.error is None for r in results)
 
 
+
+def test_telegram_media_is_downloaded_after_every_text(tmp_path, monkeypatch):
+    cfg = _config(tmp_path, BOB, ALICE)
+    order = []
+
+    def telegram(chat, since):
+        return _telegram(chat, since)
+
+    def download(chat):
+        order.append(("download", sorted(p.name for p in cfg.output_dir.glob("*.md"))))
+        return 2
+
+    def process(messages, chat_dir, transcription, describe, on_progress=None):
+        order.append(("media", chat_dir.name))
+        return 0
+
+    telegram.download = download
+    monkeypatch.setattr(runner, "process_media", process)
+
+    bob, alice = runner.run_sync(cfg, DAY0, _signal, telegram)
+
+    assert order[0] == ("download", ["alice.md", "bob.md"])
+    assert [o[0] for o in order] == ["download", "media", "media"]
+    assert bob.error == "media download failed: 2" and alice.error is None
+
+
 # ─── CLI ─────────────────────────────────────────────────────────────────────
 
 def test_lock_held_exits_zero(tmp_path, monkeypatch, capsys):
@@ -529,7 +555,7 @@ def _fake_telethon(monkeypatch, tmp_path, authorized=True):
         async def disconnect(self):
             self.connected = False
 
-    async def fetch(client, chat, media_dir, since):
+    async def fetch(client, chat, media_dir, since, downloads=None):
         assert client.connected
         return [(chat, media_dir, since)]
 
@@ -620,7 +646,7 @@ def test_report_survives_disconnect_failure(tmp_path, monkeypatch, sandbox):
     monkeypatch.setattr(telethon.TelegramClient, "disconnect", disconnect)
     monkeypatch.setattr(cli, "fetch_signal", _signal)
 
-    async def fetch(client, chat, media_dir, since):
+    async def fetch(client, chat, media_dir, since, downloads=None):
         return [_msg("tg:1", sender="Bob")]
 
     monkeypatch.setattr(cli, "fetch_telegram", fetch)

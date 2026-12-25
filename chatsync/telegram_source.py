@@ -49,9 +49,17 @@ async def _download(client, message, filepath: str) -> None:
 
 async def save_media_tg(client, message, media_dir: str) -> Optional[Dict[str, Any]]:
     """Save the photo or document of message. None if it has neither."""
+    info = media_info_tg(message, media_dir)
+    if info is not None:
+        os.makedirs(media_dir, exist_ok=True)
+        await _download(client, message, info["path"])
+    return info
+
+
+def media_info_tg(message, media_dir: str) -> Optional[Dict[str, Any]]:
+    """Where the photo or document of message is stored, without downloading."""
     from telethon.tl.types import MessageMediaDocument, MessageMediaPhoto
 
-    os.makedirs(media_dir, exist_ok=True)
     media = message.media
     sender_id = message.sender_id or 0
 
@@ -62,7 +70,6 @@ async def save_media_tg(client, message, media_dir: str) -> Optional[Dict[str, A
         date_str = datetime.fromtimestamp(photo.date.timestamp()).strftime("%Y%m%d")
         filename = f"{date_str}_{photo.id}_{sender_id}_photo.jpg"
         filepath = os.path.join(media_dir, filename)
-        await _download(client, message, filepath)
         return {"type": "photo", "path": filepath, "filename": filename}
 
     if isinstance(media, MessageMediaDocument):
@@ -77,7 +84,6 @@ async def save_media_tg(client, message, media_dir: str) -> Optional[Dict[str, A
         date_str = datetime.fromtimestamp(doc.date.timestamp()).strftime("%Y%m%d")
         filename = f"{date_str}_{doc.id}_{sender_id}_{media_type}{ext}"
         filepath = os.path.join(media_dir, filename)
-        await _download(client, message, filepath)
         return {
             "type": "voice" if is_voice else ("video" if is_video else "document"),
             "path": filepath,
@@ -123,7 +129,7 @@ async def _find_chat(client, chat: str):
 
 
 async def _read(client, entity, media_dir: Path, since: Optional[datetime],
-                key_prefix: str) -> list[Message]:
+                key_prefix: str, downloads: Optional[list]) -> list[Message]:
     messages = []
     async for message in client.iter_messages(entity):
         if since and message.date < since:
@@ -136,7 +142,11 @@ async def _read(client, entity, media_dir: Path, since: Optional[datetime],
         # raw_text: .text would put Markdown markers around formatted parts.
         text = message.raw_text or ""
         media = None
-        if message.media:
+        if message.media and downloads is not None:
+            media = media_info_tg(message, str(media_dir))
+            if media is not None and not os.path.exists(media["path"]):
+                downloads.append((message, media["path"]))
+        elif message.media:
             try:
                 media = await save_media_tg(client, message, str(media_dir))
             except Exception as e:
@@ -153,16 +163,34 @@ async def _read(client, entity, media_dir: Path, since: Optional[datetime],
 
 
 async def fetch_telegram(client, chat: str, media_dir: Path,
-                         since: Optional[datetime]) -> list[Message]:
+                         since: Optional[datetime],
+                         downloads: Optional[list] = None) -> list[Message]:
     """Return the messages of chat from since onwards, newest first.
 
     since is timezone-aware; None means the full history. A group that was
     once a basic group includes the messages from before the change, keyed
     by the old group's id since their ids overlap with the new ones.
+
+    With a downloads list, media is not downloaded: (message, path) pairs of
+    missing files are added to it for download_all, so the text is ready
+    long before the files.
     """
     entity, predecessor = await _find_chat(client, chat)
-    messages = await _read(client, entity, media_dir, since, "tg:")
+    messages = await _read(client, entity, media_dir, since, "tg:", downloads)
     if predecessor is not None:
         messages += await _read(client, predecessor, media_dir, since,
-                                f"tg:{predecessor.id}:")
+                                f"tg:{predecessor.id}:", downloads)
     return messages
+
+
+async def download_all(client, downloads: list) -> int:
+    """Download (message, path) pairs; return how many failed."""
+    failed = 0
+    for message, path in downloads:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            await _download(client, message, path)
+        except Exception as e:
+            print(f"  Error downloading media: {type(e).__name__}")
+            failed += 1
+    return failed
