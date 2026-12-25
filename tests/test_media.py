@@ -251,3 +251,31 @@ def test_process_media_progress_failure_does_not_stop_work(tmp_path, calls):
 
     assert process_media(messages, tmp_path, "large-v3-turbo", False,
                          on_progress=progress, chunk=1) == 3
+
+
+def test_remote_transcripts_are_merged_before_transcribing(tmp_path, monkeypatch):
+    import common
+
+    from chatsync import remote
+
+    inbox = tmp_path / remote.INBOX
+    inbox.mkdir()
+    (inbox / "far.ogg.json").write_text(json.dumps(
+        {"filename": "far.ogg", "transcription": "from afar", "model": "large-v3-turbo"}))
+    seen = []
+
+    def transcribe(messages, output_dir, config):
+        cache = json.loads((Path(output_dir) / "transcriptions.json").read_text())
+        for m in (x["media"] for x in messages):
+            seen.append(m["filename"])
+            m["transcription"] = cache.get(m["filename"], "local")
+
+    monkeypatch.setattr(common, "transcribe_media", transcribe)
+    monkeypatch.setattr(common, "get_audio_duration", lambda path: 1.0)
+    messages = [msg("k1", media("far.ogg")), msg("k2", media("near.ogg"))]
+
+    assert process_media(messages, tmp_path, "large-v3-turbo", False) == 1
+
+    assert [m.media["transcription"] for m in messages] == ["from afar", "local"]
+    assert messages[0].media["transcription_model"] == "large-v3-turbo"
+    assert not list(inbox.iterdir())

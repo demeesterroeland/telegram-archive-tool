@@ -11,6 +11,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Callable, Optional
 
+from .remote import merge_inbox, recorded_models
 from .store import Message
 
 # Files per model call: after each chunk the caller can show the results so
@@ -50,6 +51,11 @@ def _transcribe(pending: list[dict], chat_dir: Path, transcription: str) -> int:
         if not os.environ.get(variable):
             raise ValueError(f"{variable} must be set to use {method['name']}")
 
+    # Transcripts made on another machine join the cache first, so common
+    # skips those files. Only this process writes the cache, and only while
+    # common runs, so merging here cannot lose an entry.
+    merge_inbox(chat_dir)
+    models = recorded_models(chat_dir)
     cached = _cached_filenames(chat_dir)
     common.transcribe_media([{"media": m} for m in pending], str(chat_dir),
                             {"transcription_method": key})
@@ -63,8 +69,9 @@ def _transcribe(pending: list[dict], chat_dir: Path, transcription: str) -> int:
         if media.get("transcription") is None:
             continue
         if media["filename"] in cached:
-            # The cache does not record which model made the transcript.
-            media.setdefault("transcription_model", "unknown")
+            # Older cache entries do not record which model made them.
+            media.setdefault("transcription_model",
+                             models.get(media["filename"], "unknown"))
         else:
             media["transcription_model"] = method["name"]
             new += 1
