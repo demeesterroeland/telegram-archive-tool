@@ -224,3 +224,30 @@ def test_silent_recording_is_transcribed_only_once(tmp_path, monkeypatch):
     assert again[0].media["transcription"] == ""
     cache = json.loads((tmp_path / "transcriptions.json").read_text())
     assert cache == {"silent.ogg": ""}
+
+
+def test_process_media_reports_progress_per_chunk(tmp_path, calls):
+    messages = [msg(f"v{i}", media(f"v{i}.ogg")) for i in range(5)]
+    messages += [msg(f"p{i}", media(f"p{i}.jpg", kind="photo")) for i in range(3)]
+    seen = []
+
+    def progress():
+        seen.append((sum(1 for m in messages if m.media.get("transcription")),
+                     sum(1 for m in messages if m.media.get("description"))))
+
+    assert process_media(messages, tmp_path, "large-v3-turbo", True,
+                         on_progress=progress, chunk=2) == 5
+
+    # Audio in chunks of 2 (2, 4, 5), then photos in chunks of 2 (2, 3).
+    assert seen == [(2, 0), (4, 0), (5, 0), (5, 2), (5, 3)]
+    assert calls["transcribe"] == [f"v{i}.ogg" for i in range(5)]
+
+
+def test_process_media_progress_failure_does_not_stop_work(tmp_path, calls):
+    messages = [msg(f"v{i}", media(f"v{i}.ogg")) for i in range(3)]
+
+    def progress():
+        raise OSError("disk full")
+
+    assert process_media(messages, tmp_path, "large-v3-turbo", False,
+                         on_progress=progress, chunk=1) == 3

@@ -65,18 +65,26 @@ def _sync_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
     result.edited = merged.edited
     result.deleted = merged.deleted
 
+    out_path = cfg.output_dir / f"{chat.slug}.md"
+    store.last_sync = now
+
+    def save(pending: bool) -> None:
+        write_chat(store, chat.name, now, directory, out_path, pending)
+        save_store(store, store_path)
+
+    # The text messages are readable at once; on a first sync of a long chat
+    # the transcripts can take hours, and they fill in chunk by chunk.
+    save(pending=True)
     try:
         result.transcribed = process_media(
-            store.messages, directory, cfg.transcription, cfg.describe_images)
+            store.messages, directory, cfg.transcription, cfg.describe_images,
+            on_progress=lambda: save(pending=True))
     except Exception as e:
         # The messages are worth keeping; media is retried on the next run.
         result.error = "; ".join(
             filter(None, (result.error, _describe(e, chat))))
 
-    write_chat(store, chat.name, now, directory,
-               cfg.output_dir / f"{chat.slug}.md")
-    store.last_sync = now
-    save_store(store, store_path)
+    save(pending=False)
 
 
 def run_sync(

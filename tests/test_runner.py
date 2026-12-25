@@ -234,7 +234,7 @@ def test_media_failure_still_keeps_messages(tmp_path, monkeypatch):
 def test_transcribed_count_and_arguments(tmp_path, monkeypatch):
     calls = []
 
-    def process(messages, chat_dir, transcription, describe):
+    def process(messages, chat_dir, transcription, describe, on_progress=None):
         calls.append((len(messages), chat_dir, transcription, describe))
         return 2
 
@@ -245,6 +245,35 @@ def test_transcribed_count_and_arguments(tmp_path, monkeypatch):
     assert result.transcribed == 2
     assert calls == [(1, tmp_path / "archive" / "telegram" / "output" / "bob",
                       "large-v3-turbo", False)]
+
+
+def test_markdown_and_store_are_written_before_media_processing(tmp_path, monkeypatch):
+    cfg = _config(tmp_path, BOB)
+    out = cfg.output_dir / "bob.md"
+    seen = []
+
+    def process(messages, chat_dir, transcription, describe, on_progress=None):
+        # The text messages are readable before any transcription starts.
+        seen.append(("before", out.read_text(encoding="utf-8"),
+                     _store(tmp_path, BOB).last_sync))
+        messages[0].media = {"type": "voice", "path": "/x/a.ogg",
+                             "filename": "a.ogg"}
+        on_progress()
+        seen.append(("progress", out.read_text(encoding="utf-8")))
+        messages[0].media["transcription"] = "hallo"
+        return 1
+
+    monkeypatch.setattr(runner, "process_media", process)
+
+    result, = runner.run_sync(cfg, DAY0, _signal, _telegram)
+
+    assert result.transcribed == 1
+    before, progress = seen
+    assert "Hi" in before[1] and before[2] == DAY0
+    assert "Transcript: pending" in progress[1]
+    final = out.read_text(encoding="utf-8")
+    assert '"hallo"' in final and "pending" not in final
+    assert _store(tmp_path, BOB).messages[0].media["transcription"] == "hallo"
 
 
 # ─── CLI ─────────────────────────────────────────────────────────────────────

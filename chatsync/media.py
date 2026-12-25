@@ -9,8 +9,13 @@ import json
 import os
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Callable, Optional
 
 from .store import Message
+
+# Files per model call: after each chunk the caller can show the results so
+# far. Small enough that a long first sync fills in step by step.
+CHUNK = 5
 
 
 def method_key_for(value: str) -> str:
@@ -66,13 +71,31 @@ def _transcribe(pending: list[dict], chat_dir: Path, transcription: str) -> int:
     return new
 
 
+def _chunks(items: list, size: int):
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+def _report(on_progress: Optional[Callable[[], None]]) -> None:
+    if on_progress is None:
+        return
+    try:
+        on_progress()
+    except Exception as e:
+        # Showing progress is a convenience; the work itself goes on.
+        print(f"  progress update failed: {type(e).__name__}")
+
+
 def process_media(messages: list[Message], chat_dir: Path, transcription: str,
-                  describe: bool) -> int:
+                  describe: bool,
+                  on_progress: Optional[Callable[[], None]] = None,
+                  chunk: int = CHUNK) -> int:
     """Fill in missing transcripts and descriptions in the messages' media.
 
     Media that already has a result is left alone: common would overwrite it,
     with None if a new attempt failed. chat_dir holds the caches. Return the
-    number of new transcriptions.
+    number of new transcriptions. on_progress is called after every chunk of
+    `chunk` files, so the caller can save the results so far.
 
     Only counts are printed: what common prints quotes transcripts and
     descriptions, and the output of an unattended run lands in the journal.
@@ -89,14 +112,17 @@ def process_media(messages: list[Message], chat_dir: Path, transcription: str,
     chat_dir = Path(chat_dir)
     chat_dir.mkdir(parents=True, exist_ok=True)
     new = 0
-    with redirect_stdout(io.StringIO()):
-        if audio:
-            new = _transcribe(audio, chat_dir, transcription)
-        if photos:
+    for part in _chunks(audio, chunk):
+        with redirect_stdout(io.StringIO()):
+            new += _transcribe(part, chat_dir, transcription)
+        _report(on_progress)
+    for part in _chunks(photos, chunk):
+        with redirect_stdout(io.StringIO()):
             import common
 
-            common.describe_images([{"media": m} for m in photos],
+            common.describe_images([{"media": m} for m in part],
                                    str(chat_dir))
+        _report(on_progress)
     described = sum(1 for m in photos if m.get("description"))
     failed = (sum(1 for m in audio if m.get("transcription") is None)
               + len(photos) - described)
