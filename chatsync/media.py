@@ -78,6 +78,38 @@ def _transcribe(pending: list[dict], chat_dir: Path, transcription: str) -> int:
     return new
 
 
+def _fill_from_cache(audio: list[dict], chat_dir: Path) -> tuple[list[dict], int]:
+    """Take transcripts that are already cached; return what is left and the count.
+
+    Reads the cache without loading a model, so it is cheap to call before
+    every chunk.
+    """
+    merge_inbox(chat_dir)
+    try:
+        with open(chat_dir / "transcriptions.json", encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        return audio, 0
+    if not any(m["filename"] in cache for m in audio):
+        return audio, 0
+    import common
+
+    models = recorded_models(chat_dir)
+    left = []
+    for media in audio:
+        text = cache.get(media["filename"])
+        if text is None:
+            left.append(media)
+            continue
+        media["transcription"] = text
+        media.setdefault("transcription_model",
+                         models.get(media["filename"], "unknown"))
+        duration = common.get_audio_duration(media["path"])
+        if duration:
+            media["duration"] = duration
+    return left, len(audio) - len(left)
+
+
 def _chunks(items: list, size: int):
     for start in range(0, len(items), size):
         yield items[start:start + size]
@@ -119,7 +151,16 @@ def process_media(messages: list[Message], chat_dir: Path, transcription: str,
     chat_dir = Path(chat_dir)
     chat_dir.mkdir(parents=True, exist_ok=True)
     new = 0
-    for part in _chunks(audio, chunk):
+    remaining = audio
+    while True:
+        # Another machine may have done notes far ahead in the list: show
+        # those now rather than when this loop reaches them.
+        remaining, filled = _fill_from_cache(remaining, chat_dir)
+        if filled:
+            _report(on_progress)
+        if not remaining:
+            break
+        part, remaining = remaining[:chunk], remaining[chunk:]
         with redirect_stdout(io.StringIO()):
             new += _transcribe(part, chat_dir, transcription)
         _report(on_progress)

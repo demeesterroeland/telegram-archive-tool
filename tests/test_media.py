@@ -279,3 +279,25 @@ def test_remote_transcripts_are_merged_before_transcribing(tmp_path, monkeypatch
     assert [m.media["transcription"] for m in messages] == ["from afar", "local"]
     assert messages[0].media["transcription_model"] == "large-v3-turbo"
     assert not list(inbox.iterdir())
+
+
+def test_remote_transcript_far_ahead_shows_before_its_turn(tmp_path, calls):
+    from chatsync import remote
+
+    inbox = tmp_path / remote.INBOX
+    inbox.mkdir()
+    (inbox / "a6.ogg.json").write_text(json.dumps(
+        {"filename": "a6.ogg", "transcription": "far", "model": "remote-model"}))
+    messages = [msg(f"k{i}", media(f"a{i}.ogg")) for i in range(1, 7)]
+    seen = []
+
+    def progress():
+        seen.append(messages[5].media.get("transcription"))
+
+    process_media(messages, tmp_path, "large-v3-turbo", False,
+                  on_progress=progress, chunk=2)
+
+    assert seen[0] == "far"  # shown before the first chunk is transcribed
+    assert "a6.ogg" not in calls["transcribe"]
+    assert messages[5].media["transcription_model"] == "remote-model"
+    assert messages[5].media["duration"] == 12.5
