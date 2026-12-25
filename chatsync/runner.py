@@ -13,7 +13,6 @@ from chatsync.store import (MEDIA_FAILED_NOTE, Message, load_store, merge,
 from chatsync.telegram_source import ChatNotFound
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-ARCHIVE_DIR = REPO_ROOT / "archive"
 
 # The deletion check needs a start; a first run fetches everything.
 _BEGINNING = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -29,9 +28,9 @@ class ChatResult:
     error: Optional[str] = None
 
 
-def chat_dir(chat: ChatConfig) -> Path:
+def chat_dir(archive_dir: Path, chat: ChatConfig) -> Path:
     """Where the store, the media and the transcription caches of a chat live."""
-    return ARCHIVE_DIR / chat.platform / "output" / chat.slug
+    return archive_dir / chat.platform / "output" / chat.slug
 
 
 def _describe(error: Exception, chat: ChatConfig) -> str:
@@ -43,7 +42,7 @@ def _describe(error: Exception, chat: ChatConfig) -> str:
 
 def _sync_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
                signal_fetch, telegram_fetch, result: ChatResult) -> None:
-    directory = chat_dir(chat)
+    directory = chat_dir(cfg.archive_dir, chat)
     store_path = directory / "store.json"
     store = load_store(store_path, chat.platform, chat.name, chat.slug)
     since = None

@@ -186,6 +186,7 @@ transcription = "large-v3-turbo"       # default: local Whisper
 describe_images = true                 # default
 window_days = 7                        # default: how far back to look for edits and deletions
 telegram_session = "my_account"        # required if there is a Telegram chat
+archive_dir = "~/.local/share/chat-archive"  # default: ./archive in this repo
 
 [[chat]]
 platform = "signal"
@@ -199,6 +200,8 @@ slug = "bob"
 ```
 
 `transcription` takes a key or a name from [Transcription Options](#transcription-options).
+
+`archive_dir` holds, per chat, the store (`<platform>/output/<slug>/store.json`), the media and the transcription caches. The store is the **only copy** of deleted and edited messages: the Markdown can be rebuilt from it, but not the other way round. Keep it outside the repo (`git clean -fdx` deletes ignored files, `archive/` included) and back it up. The legacy `--platform` commands still write to `./archive`.
 
 A Signal chat whose name contains a comma cannot be synced: `sigexport` separates the names with commas. A contact and a group (or two contacts) with the same name fail with `ambiguous chat name` until one of them is renamed in Signal.
 

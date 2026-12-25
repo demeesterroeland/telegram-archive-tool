@@ -49,8 +49,8 @@ def _keep_media(messages: list[Message], media_dir: Path) -> None:
         message.media["path"] = str(target)
 
 
-def fetch_signal(chats: list[ChatConfig],
-                 since: Optional[datetime]) -> dict[str, list[Message]]:
+def fetch_signal(chats: list[ChatConfig], since: Optional[datetime],
+                 archive_dir: Path) -> dict[str, list[Message]]:
     result = {}
     with tempfile.TemporaryDirectory() as tmp:
         for chat in chats:
@@ -70,7 +70,7 @@ def fetch_signal(chats: list[ChatConfig],
             if len(folders) > 1:
                 raise SignalExportError(f"ambiguous chat name: {chat.name}")
             messages = parse_signal_chat(folders[0])
-            _keep_media(messages, runner.chat_dir(chat) / "media")
+            _keep_media(messages, runner.chat_dir(archive_dir, chat) / "media")
             result[chat.slug] = messages
     return result
 
@@ -78,8 +78,9 @@ def fetch_signal(chats: list[ChatConfig],
 class TelegramFetcher:
     """Fetch Telegram chats with one client, connected on first use."""
 
-    def __init__(self, session: Optional[str]):
+    def __init__(self, session: Optional[str], archive_dir: Path):
         self.session = session
+        self.archive_dir = archive_dir
         self.client = None
         self.error: Optional[Exception] = None
         self.loop = asyncio.Runner()
@@ -115,7 +116,8 @@ class TelegramFetcher:
                 self.error = e
                 raise
         return self.loop.run(fetch_telegram(
-            self.client, chat.name, runner.chat_dir(chat) / "media", since))
+            self.client, chat.name,
+            runner.chat_dir(self.archive_dir, chat) / "media", since))
 
     async def _disconnect(self) -> None:
         # Awaited here: without a running loop Telethon's disconnect() does not
@@ -184,8 +186,8 @@ def main(argv: list[str]) -> int:
 
 def _sync(cfg: SyncConfig) -> int:
     """Sync under the lock and append the run report."""
-    runner.ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    with open(runner.ARCHIVE_DIR / ".sync.lock", "a") as lock:
+    cfg.archive_dir.mkdir(parents=True, exist_ok=True)
+    with open(cfg.archive_dir / ".sync.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -193,9 +195,13 @@ def _sync(cfg: SyncConfig) -> int:
             return 0
 
         now = to_local(datetime.now())
-        telegram = TelegramFetcher(cfg.telegram_session)
+        telegram = TelegramFetcher(cfg.telegram_session, cfg.archive_dir)
+
+        def signal(chats, since):
+            return fetch_signal(chats, since, cfg.archive_dir)
+
         try:
-            results = runner.run_sync(cfg, now, fetch_signal, telegram)
+            results = runner.run_sync(cfg, now, signal, telegram)
         finally:
             telegram.close()
 

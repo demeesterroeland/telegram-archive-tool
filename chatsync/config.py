@@ -16,6 +16,12 @@ TRANSCRIPTION_VALUES = {str(n) for n in range(1, 11)} | {
 }
 
 
+# Default home of the stores, media and caches. The stores are the only copy
+# of deleted and edited messages, and `git clean -fdx` removes ignored files,
+# so a location outside the repo (archive_dir) is safer.
+DEFAULT_ARCHIVE_DIR = Path(__file__).resolve().parent.parent / "archive"
+
+
 class ConfigError(Exception):
     pass
 
@@ -35,6 +41,7 @@ class SyncConfig:
     telegram_session: Optional[str]
     window_days: int
     chats: list[ChatConfig]
+    archive_dir: Path
 
 
 def _value(table: dict, key: str, kind: type, default=None):
@@ -88,6 +95,12 @@ def load_sync_config(path: Path) -> SyncConfig:
     if not output_dir.is_absolute():
         raise ConfigError(f"output_dir must be an absolute path: {output_dir}")
 
+    archive_dir = DEFAULT_ARCHIVE_DIR
+    if "archive_dir" in data:
+        archive_dir = Path(_value(data, "archive_dir", str)).expanduser()
+        if not archive_dir.is_absolute():
+            raise ConfigError(f"archive_dir must be an absolute path: {archive_dir}")
+
     window_days = _value(data, "window_days", int, 7)
     if window_days < 1:
         raise ConfigError("window_days must be at least 1")
@@ -103,4 +116,5 @@ def load_sync_config(path: Path) -> SyncConfig:
         telegram_session=telegram_session,
         window_days=window_days,
         chats=chats,
+        archive_dir=archive_dir,
     )
