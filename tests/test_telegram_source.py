@@ -214,3 +214,41 @@ def test_migrated_group_uses_live_chat_and_adds_old_messages(tmp_path):
                    7: [FakeMessage(1, days_ago=1, raw_text="old", out=True)]})
     messages = fetch(client, tmp_path)
     assert [(m.key, m.text) for m in messages] == [("tg:1", "new"), ("tg:7:1", "old")]
+
+
+def test_deferred_fetch_lists_missing_files_without_downloading(tmp_path, monkeypatch):
+    import chatsync.telegram_source as ts
+
+    def info(message, media_dir):
+        return {"type": "photo", "filename": f"{message.id}.jpg",
+                "path": str(Path(media_dir) / f"{message.id}.jpg")}
+
+    async def no_download(*args):
+        raise AssertionError("downloaded during the text pass")
+
+    monkeypatch.setattr(ts, "media_info_tg", info)
+    monkeypatch.setattr(ts, "_download", no_download)
+    (tmp_path / "1.jpg").write_bytes(b"already here")
+    client = FakeClient([FakeMessage(2, media=object()), FakeMessage(1, media=object())])
+    downloads = []
+
+    messages = asyncio.run(fetch_telegram(client, "Bob", tmp_path, None, downloads))
+
+    assert [m.media["filename"] for m in messages] == ["2.jpg", "1.jpg"]
+    assert [(msg.id, path) for msg, path in downloads] == [(2, str(tmp_path / "2.jpg"))]
+
+
+def test_download_all_counts_failures(tmp_path, monkeypatch):
+    import chatsync.telegram_source as ts
+
+    done = []
+
+    async def download(client, message, path):
+        if message == "bad":
+            raise ConnectionError("lost")
+        done.append(path)
+
+    monkeypatch.setattr(ts, "_download", download)
+    pairs = [("ok", str(tmp_path / "a")), ("bad", str(tmp_path / "b"))]
+    assert asyncio.run(ts.download_all(None, pairs)) == 1
+    assert done == [str(tmp_path / "a")]

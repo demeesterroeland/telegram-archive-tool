@@ -132,6 +132,21 @@ def run_sync(
     steps.sort(key=lambda step: order[step[0].slug])
     results = [result for _, result, _ in steps]
     media_steps = [step for step in steps if step[2] is not None]
+    # All files before any transcribing: a helper machine can only take
+    # notes that are on disk.
+    download = getattr(telegram_fetch, "download", None)
+    for chat, result, _ in media_steps:
+        if download is None or chat.platform != "telegram":
+            continue
+        try:
+            failed = download(chat)
+        except Exception as e:
+            result.error = "; ".join(
+                filter(None, (result.error, _describe(e, chat))))
+            continue
+        if failed:
+            result.error = "; ".join(filter(
+                None, (result.error, f"media download failed: {failed}")))
     for chat, result, media in media_steps:
         try:
             media()

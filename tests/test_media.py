@@ -21,6 +21,14 @@ def media(filename, kind="voice", **extra):
             **extra}
 
 
+@pytest.fixture(autouse=True)
+def files_on_disk(monkeypatch):
+    """The media in these tests is invented; pretend it was downloaded."""
+    import chatsync.media
+
+    monkeypatch.setattr(chatsync.media, "_on_disk", lambda media: True)
+
+
 @pytest.fixture
 def calls(monkeypatch):
     """Replace everything in common that runs a model or ffprobe."""
@@ -301,3 +309,13 @@ def test_remote_transcript_far_ahead_shows_before_its_turn(tmp_path, calls):
     assert "a6.ogg" not in calls["transcribe"]
     assert messages[5].media["transcription_model"] == "remote-model"
     assert messages[5].media["duration"] == 12.5
+
+
+
+def test_media_not_downloaded_yet_is_left_for_later(tmp_path, monkeypatch):
+    monkeypatch.undo()  # the real check, not the autouse stand-in
+    from chatsync.media import _on_disk
+    here = tmp_path / "here.ogg"
+    here.write_bytes(b"x")
+    assert _on_disk({"path": str(here)})
+    assert not _on_disk({"path": str(tmp_path / "later.ogg")})

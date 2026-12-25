@@ -17,6 +17,8 @@ from .store import Message
 # Files per model call: after each chunk the caller can show the results so
 # far. Small enough that a long first sync fills in step by step.
 CHUNK = 5
+# Relative media paths (legacy archives) are relative to the repo.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def method_key_for(value: str) -> str:
@@ -110,6 +112,10 @@ def _fill_from_cache(audio: list[dict], chat_dir: Path) -> tuple[list[dict], int
     return left, len(audio) - len(left)
 
 
+def _on_disk(media: dict) -> bool:
+    return (_REPO_ROOT / media["path"]).exists()
+
+
 def _chunks(items: list, size: int):
     for start in range(0, len(items), size):
         yield items[start:start + size]
@@ -139,7 +145,8 @@ def process_media(messages: list[Message], chat_dir: Path, transcription: str,
     Only counts are printed: what common prints quotes transcripts and
     descriptions, and the output of an unattended run lands in the journal.
     """
-    media = [m.media for m in messages if m.media]
+    # A file whose download failed or is still to come is left for later.
+    media = [m.media for m in messages if m.media and _on_disk(m.media)]
     audio = [m for m in media
              if m["type"] in ("voice", "video")
              and m.get("transcription") is None]
