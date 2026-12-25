@@ -276,6 +276,22 @@ def test_markdown_and_store_are_written_before_media_processing(tmp_path, monkey
     assert _store(tmp_path, BOB).messages[0].media["transcription"] == "hallo"
 
 
+
+def test_every_chat_has_its_text_before_any_media_work(tmp_path, monkeypatch):
+    cfg = _config(tmp_path, BOB, ALICE)
+    started = []
+
+    def process(messages, chat_dir, transcription, describe, on_progress=None):
+        started.append({p.name for p in cfg.output_dir.glob("*.md")})
+        return 0
+
+    monkeypatch.setattr(runner, "process_media", process)
+
+    runner.run_sync(cfg, DAY0, _signal, _telegram)
+
+    assert started[0] == {"bob.md", "alice.md"}
+
+
 # ─── CLI ─────────────────────────────────────────────────────────────────────
 
 def test_lock_held_exits_zero(tmp_path, monkeypatch, capsys):
