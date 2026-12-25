@@ -87,17 +87,33 @@ async def save_media_tg(client, message, media_dir: str) -> Optional[Dict[str, A
     return None
 
 
+async def _find_chat(client, chat: str):
+    """Return the entity of a user, group or channel by name.
+
+    get_entity knows usernames, phone numbers and names it has seen before;
+    a group title it may not know yet, so look for it among the dialogs.
+    """
+    try:
+        return await client.get_entity(chat)
+    # What get_entity raises for an unknown chat; anything else is a real error.
+    except (ValueError, TypeError) as e:
+        error = e
+    matches = [d.entity async for d in client.iter_dialogs() if d.name == chat]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise ChatNotFound(f"Telegram chat name is not unique: {chat}: "
+                           f"{len(matches)} chats")
+    raise ChatNotFound(f"Telegram chat not found: {chat}: {error}") from error
+
+
 async def fetch_telegram(client, chat: str, media_dir: Path,
                          since: Optional[datetime]) -> list[Message]:
     """Return the messages of chat from since onwards, newest first.
 
     since is timezone-aware; None means the full history.
     """
-    try:
-        entity = await client.get_entity(chat)
-    # What get_entity raises for an unknown chat; anything else is a real error.
-    except (ValueError, TypeError) as e:
-        raise ChatNotFound(f"Telegram chat not found: {chat}: {e}") from e
+    entity = await _find_chat(client, chat)
 
     messages = []
     async for message in client.iter_messages(entity):

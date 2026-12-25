@@ -28,9 +28,10 @@ class FakeMessage(SimpleNamespace):
 class FakeClient:
     """Serves messages newest first and records which ones were consumed."""
 
-    def __init__(self, messages=(), entity_error=None):
+    def __init__(self, messages=(), entity_error=None, dialogs=()):
         self.messages = list(messages)
         self.entity_error = entity_error
+        self.dialogs = list(dialogs)
         self.consumed = []
 
     async def get_entity(self, chat):
@@ -38,7 +39,12 @@ class FakeClient:
             raise self.entity_error
         return SimpleNamespace(title=chat)
 
+    async def iter_dialogs(self):
+        for dialog in self.dialogs:
+            yield dialog
+
     async def iter_messages(self, entity):
+        self.entity = entity
         for message in self.messages:
             self.consumed.append(message.id)
             yield message
@@ -171,3 +177,21 @@ def test_failed_download_keeps_message_with_note(tmp_path, text, expected):
     [message] = fetch(client, tmp_path)
 
     assert (message.text, message.media) == (expected, None)
+
+
+def dialog(name, entity_id):
+    return SimpleNamespace(name=name, entity=SimpleNamespace(id=entity_id))
+
+
+def test_group_title_is_found_among_dialogs(tmp_path):
+    client = FakeClient(entity_error=ValueError("not cached"),
+                        dialogs=[dialog("Bobby", 1), dialog("Bob", 2)])
+    fetch(client, tmp_path)
+    assert client.entity.id == 2
+
+
+def test_title_shared_by_two_chats_is_refused(tmp_path):
+    client = FakeClient(entity_error=ValueError("not cached"),
+                        dialogs=[dialog("Bob", 1), dialog("Bob", 2)])
+    with pytest.raises(ChatNotFound, match="not unique"):
+        fetch(client, tmp_path)
