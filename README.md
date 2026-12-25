@@ -195,7 +195,7 @@ slug = "alice"                         # -> <output_dir>/alice.md (a-z, 0-9 and 
 
 [[chat]]
 platform = "telegram"
-name = "Bob"                           # username, id or exact name
+name = "Bob"                           # username, id, or exact name or group title
 slug = "bob"
 ```
 
@@ -204,6 +204,8 @@ slug = "bob"
 `archive_dir` holds, per chat, the store (`<platform>/output/<slug>/store.json`), the media and the transcription caches. The store is the **only copy** of deleted and edited messages: the Markdown can be rebuilt from it, but not the other way round. Keep it outside the repo (`git clean -fdx` deletes ignored files, `archive/` included) and back it up. The legacy `--platform` commands still write to `./archive`.
 
 A Signal chat whose name contains a comma cannot be synced: `sigexport` separates the names with commas. A contact and a group (or two contacts) with the same name fail with `ambiguous chat name` until one of them is renamed in Signal.
+
+A Telegram group is found by its exact title. Two chats with the same title fail with `chat name is not unique`.
 
 For Telegram, log in once interactively first (`./run.sh --platform telegram`), because `sync` never asks for a code.
 
