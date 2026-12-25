@@ -87,34 +87,43 @@ async def save_media_tg(client, message, media_dir: str) -> Optional[Dict[str, A
     return None
 
 
+def _migrated(entity) -> bool:
+    """A basic group that Telegram turned into a supergroup; it is read-only."""
+    return bool(getattr(entity, "deactivated", False)
+                and getattr(entity, "migrated_to", None))
+
+
 async def _find_chat(client, chat: str):
-    """Return the entity of a user, group or channel by name.
+    """Return (entity, predecessor) of a user, group or channel by name.
 
     get_entity knows usernames, phone numbers and names it has seen before;
     a group title it may not know yet, so look for it among the dialogs.
+    When a basic group became a supergroup, both carry the title: the live
+    one is the chat, and the old one (its first messages) the predecessor.
     """
+    error = None
     try:
-        return await client.get_entity(chat)
+        entity = await client.get_entity(chat)
+        if not _migrated(entity):
+            return entity, None
     # What get_entity raises for an unknown chat; anything else is a real error.
     except (ValueError, TypeError) as e:
         error = e
     matches = [d.entity async for d in client.iter_dialogs() if d.name == chat]
-    if len(matches) == 1:
-        return matches[0]
-    if matches:
+    live = [m for m in matches if not _migrated(m)]
+    if len(live) > 1:
         raise ChatNotFound(f"Telegram chat name is not unique: {chat}: "
-                           f"{len(matches)} chats")
-    raise ChatNotFound(f"Telegram chat not found: {chat}: {error}") from error
+                           f"{len(live)} chats")
+    if not live:
+        raise ChatNotFound(f"Telegram chat not found: {chat}: {error}") from error
+    entity = live[0]
+    old = [m for m in matches if _migrated(m)
+           and getattr(m.migrated_to, "channel_id", None) == entity.id]
+    return entity, (old[0] if len(old) == 1 else None)
 
 
-async def fetch_telegram(client, chat: str, media_dir: Path,
-                         since: Optional[datetime]) -> list[Message]:
-    """Return the messages of chat from since onwards, newest first.
-
-    since is timezone-aware; None means the full history.
-    """
-    entity = await _find_chat(client, chat)
-
+async def _read(client, entity, media_dir: Path, since: Optional[datetime],
+                key_prefix: str) -> list[Message]:
     messages = []
     async for message in client.iter_messages(entity):
         if since and message.date < since:
@@ -134,10 +143,26 @@ async def fetch_telegram(client, chat: str, media_dir: Path,
                 print(f"  Error downloading media: {type(e).__name__}")
                 text = "\n".join(filter(None, (text, MEDIA_FAILED_NOTE)))
         messages.append(Message(
-            key=f"tg:{message.id}",
+            key=f"{key_prefix}{message.id}",
             date=to_local(message.date),
             sender=sender_name,
             text=text,
             media=media,
         ))
+    return messages
+
+
+async def fetch_telegram(client, chat: str, media_dir: Path,
+                         since: Optional[datetime]) -> list[Message]:
+    """Return the messages of chat from since onwards, newest first.
+
+    since is timezone-aware; None means the full history. A group that was
+    once a basic group includes the messages from before the change, keyed
+    by the old group's id since their ids overlap with the new ones.
+    """
+    entity, predecessor = await _find_chat(client, chat)
+    messages = await _read(client, entity, media_dir, since, "tg:")
+    if predecessor is not None:
+        messages += await _read(client, predecessor, media_dir, since,
+                                f"tg:{predecessor.id}:")
     return messages

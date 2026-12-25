@@ -28,7 +28,8 @@ class FakeMessage(SimpleNamespace):
 class FakeClient:
     """Serves messages newest first and records which ones were consumed."""
 
-    def __init__(self, messages=(), entity_error=None, dialogs=()):
+    def __init__(self, messages=(), entity_error=None, dialogs=(), by_entity=None):
+        self.by_entity = by_entity or {}
         self.messages = list(messages)
         self.entity_error = entity_error
         self.dialogs = list(dialogs)
@@ -45,6 +46,10 @@ class FakeClient:
 
     async def iter_messages(self, entity):
         self.entity = entity
+        if getattr(entity, "id", None) in self.by_entity:
+            for message in self.by_entity[entity.id]:
+                yield message
+            return
         for message in self.messages:
             self.consumed.append(message.id)
             yield message
@@ -195,3 +200,17 @@ def test_title_shared_by_two_chats_is_refused(tmp_path):
                         dialogs=[dialog("Bob", 1), dialog("Bob", 2)])
     with pytest.raises(ChatNotFound, match="not unique"):
         fetch(client, tmp_path)
+
+
+def test_migrated_group_uses_live_chat_and_adds_old_messages(tmp_path):
+    old = SimpleNamespace(id=7, deactivated=True,
+                          migrated_to=SimpleNamespace(channel_id=2))
+    live = SimpleNamespace(id=2)
+    client = FakeClient(
+        entity_error=ValueError("not cached"),
+        dialogs=[SimpleNamespace(name="Bob", entity=live),
+                 SimpleNamespace(name="Bob", entity=old)],
+        by_entity={2: [FakeMessage(1, raw_text="new", out=True)],
+                   7: [FakeMessage(1, days_ago=1, raw_text="old", out=True)]})
+    messages = fetch(client, tmp_path)
+    assert [(m.key, m.text) for m in messages] == [("tg:1", "new"), ("tg:7:1", "old")]
