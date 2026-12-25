@@ -292,6 +292,25 @@ def test_every_chat_has_its_text_before_any_media_work(tmp_path, monkeypatch):
     assert started[0] == {"bob.md", "alice.md"}
 
 
+
+def test_signal_and_telegram_are_fetched_at_the_same_time(tmp_path):
+    import threading
+
+    both = threading.Barrier(2, timeout=5)
+
+    def signal(chats, since, archive_dir=None):
+        both.wait()  # would time out if Telegram were fetched afterwards
+        return _signal(chats, since)
+
+    def telegram(chat, since):
+        both.wait()
+        return _telegram(chat, since)
+
+    results = runner.run_sync(_config(tmp_path, ALICE, BOB), DAY0, signal, telegram)
+    assert [r.slug for r in results] == ["alice", "bob"]
+    assert all(r.error is None for r in results)
+
+
 # ─── CLI ─────────────────────────────────────────────────────────────────────
 
 def test_lock_held_exits_zero(tmp_path, monkeypatch, capsys):
