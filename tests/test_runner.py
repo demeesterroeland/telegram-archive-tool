@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import telethon
 
-from chatsync import cli, runner
+from chatsync import cli, config, runner
 from chatsync.config import ChatConfig, SyncConfig
 from chatsync.signal_source import SignalExportError
 from chatsync.store import Message, load_store
@@ -27,7 +27,7 @@ NOTIFY = cli.notify  # the real one; the sandbox replaces it
 def sandbox(tmp_path, monkeypatch):
     """Keep every test away from the real archive, sessions and desktop."""
     notifications = []
-    monkeypatch.setattr(runner, "ARCHIVE_DIR", tmp_path / "archive")
+    monkeypatch.setattr(config, "DEFAULT_ARCHIVE_DIR", tmp_path / "archive")
     monkeypatch.setattr(cli, "SESSIONS_DIR", tmp_path / "sessions")
     monkeypatch.setattr(cli, "notify", notifications.append)
     monkeypatch.delenv("CHAT_ARCHIVE_SYNC_CONFIG", raising=False)
@@ -38,7 +38,7 @@ def _config(tmp_path, *chats):
     return SyncConfig(
         output_dir=tmp_path / "private" / "chats", transcription="large-v3-turbo",
         describe_images=False, telegram_session="test", window_days=7,
-        chats=list(chats or (ALICE, BOB)),
+        chats=list(chats or (ALICE, BOB)), archive_dir=tmp_path / "archive",
     )
 
 
@@ -58,7 +58,7 @@ def _msg(key, sender="Alice", text="Hello", date=DAY0 - timedelta(hours=1), **kw
     return Message(key=key, date=date, sender=sender, text=text, **kw)
 
 
-def _signal(chats, since):
+def _signal(chats, since, archive_dir=None):
     return {c.slug: [_msg("sig:1")] for c in chats}
 
 
@@ -82,7 +82,7 @@ def _fake_fetchers(monkeypatch, signal=_signal, telegram=_telegram):
     closed = []
 
     class Fetcher:
-        def __init__(self, session):
+        def __init__(self, session, archive_dir):
             pass
 
         def __call__(self, chat, since):
@@ -282,6 +282,28 @@ def test_report_appended(tmp_path, monkeypatch, sandbox):
     assert sandbox == ["1 chat(s) failed"]
 
 
+def test_archive_dir_from_config(tmp_path, monkeypatch):
+    seen = []
+
+    def signal(chats, since, archive_dir):
+        seen.append(archive_dir)
+        return _signal(chats, since)
+
+    _fake_fetchers(monkeypatch, signal=signal)
+    elsewhere = tmp_path / "elsewhere"
+    path = _config_file(tmp_path)
+    path.write_text(f'archive_dir = "{elsewhere}"\n'
+                    + path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert cli.main(["--config", str(path)]) == 0
+
+    assert seen == [elsewhere]
+    assert (elsewhere / ".sync.lock").exists()
+    assert (elsewhere / "signal" / "output" / "alice" / "store.json").exists()
+    assert (elsewhere / "telegram" / "output" / "bob" / "store.json").exists()
+    assert not (tmp_path / "archive").exists()
+
+
 def test_config_path_from_environment(tmp_path, monkeypatch):
     _fake_fetchers(monkeypatch)
     monkeypatch.setenv("CHAT_ARCHIVE_SYNC_CONFIG", str(_config_file(tmp_path)))
@@ -368,7 +390,7 @@ def test_fetch_signal_moves_media_out_of_temp_export(tmp_path, monkeypatch):
     calls = []
     _fake_export(monkeypatch, {"Alice": [VOICE]}, calls)
 
-    message, = cli.fetch_signal([ALICE], DAY0)["alice"]
+    message, = cli.fetch_signal([ALICE], DAY0, tmp_path / "archive")["alice"]
 
     kept = tmp_path / "archive" / "signal" / "output" / "alice" / "media" / "note.m4a"
     assert message.media["path"] == str(kept)
@@ -385,23 +407,23 @@ def test_fetch_signal_keeps_media_already_stored(tmp_path, monkeypatch):
     kept.parent.mkdir(parents=True)
     kept.write_bytes(b"earlier")
 
-    message, = cli.fetch_signal([ALICE], None)["alice"]
+    message, = cli.fetch_signal([ALICE], None, tmp_path / "archive")["alice"]
 
     assert message.media["path"] == str(kept)
     assert kept.read_bytes() == b"earlier"
 
 
-def test_fetch_signal_no_folder_is_chat_not_found(monkeypatch):
+def test_fetch_signal_no_folder_is_chat_not_found(tmp_path, monkeypatch):
     _fake_export(monkeypatch, {})
 
     with pytest.raises(ChatNotFound):
-        cli.fetch_signal([ALICE], None)
+        cli.fetch_signal([ALICE], None, tmp_path / "archive")
 
 
-def test_fetch_signal_quiet_chat_is_empty(monkeypatch):
+def test_fetch_signal_quiet_chat_is_empty(tmp_path, monkeypatch):
     _fake_export(monkeypatch, {"Alice": []})
 
-    assert cli.fetch_signal([ALICE], DAY0) == {"alice": []}
+    assert cli.fetch_signal([ALICE], DAY0, tmp_path / "archive") == {"alice": []}
 
 
 @pytest.mark.parametrize("folders", [
@@ -413,8 +435,10 @@ def test_fetch_signal_quiet_chat_is_empty(monkeypatch):
 def test_fetch_signal_refuses_namesakes(tmp_path, monkeypatch, folders):
     _fake_export(monkeypatch, folders)
 
-    result, = runner.run_sync(_config(tmp_path, ALICE), DAY0, cli.fetch_signal,
-                              _telegram)
+    def fetch(chats, since):
+        return cli.fetch_signal(chats, since, tmp_path / "archive")
+
+    result, = runner.run_sync(_config(tmp_path, ALICE), DAY0, fetch, _telegram)
 
     assert result.error == "SignalExportError: ambiguous chat name: Alice"
     assert not (tmp_path / "archive" / "signal").exists()
@@ -455,7 +479,7 @@ def _fake_telethon(monkeypatch, tmp_path, authorized=True):
 
 def test_telegram_fetcher_uses_one_client(tmp_path, monkeypatch):
     clients = _fake_telethon(monkeypatch, tmp_path)
-    fetcher = cli.TelegramFetcher("test")
+    fetcher = cli.TelegramFetcher("test", tmp_path / "archive")
 
     first = fetcher(BOB, None)
     fetcher(BOB, DAY0)
@@ -471,7 +495,7 @@ def test_telegram_fetcher_uses_one_client(tmp_path, monkeypatch):
 def test_telegram_unauthorized_session_fails_every_chat(tmp_path, monkeypatch):
     clients = _fake_telethon(monkeypatch, tmp_path, authorized=False)
     monkeypatch.setattr("builtins.input", _raise(AssertionError("prompted")))
-    fetcher = cli.TelegramFetcher("test")
+    fetcher = cli.TelegramFetcher("test", tmp_path / "archive")
 
     for _ in range(2):
         with pytest.raises(cli.TelegramSessionError, match="not authorized"):
@@ -489,7 +513,7 @@ def test_telegram_disconnect_failure_is_swallowed(tmp_path, monkeypatch, capsys)
         raise ConnectionError("SECRET detail")
 
     monkeypatch.setattr(telethon.TelegramClient, "disconnect", disconnect)
-    fetcher = cli.TelegramFetcher("test")
+    fetcher = cli.TelegramFetcher("test", tmp_path / "archive")
     fetcher(BOB, None)
 
     fetcher.close()
@@ -515,7 +539,7 @@ def test_telegram_disconnect_is_awaited_inside_the_loop(tmp_path, monkeypatch):
         return future
 
     monkeypatch.setattr(telethon.TelegramClient, "disconnect", disconnect)
-    fetcher = cli.TelegramFetcher("test")
+    fetcher = cli.TelegramFetcher("test", tmp_path / "archive")
     fetcher(BOB, None)
 
     fetcher.close()
@@ -559,7 +583,7 @@ def test_failed_downloads_are_a_chat_error_and_messages_are_kept(tmp_path):
 
 
 def test_telegram_missing_credentials(tmp_path):
-    fetcher = cli.TelegramFetcher("test")
+    fetcher = cli.TelegramFetcher("test", tmp_path / "archive")
 
     with pytest.raises(cli.TelegramSessionError, match="credentials"):
         fetcher(BOB, None)

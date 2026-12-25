@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from chatsync import config
 from chatsync.config import (TRANSCRIPTION_VALUES, ChatConfig, ConfigError,
                              load_sync_config)
 
@@ -26,6 +27,7 @@ def test_loads_minimal_config(tmp_path):
     assert cfg.describe_images is True
     assert cfg.window_days == 7
     assert cfg.telegram_session is None
+    assert cfg.archive_dir == config.DEFAULT_ARCHIVE_DIR
     assert cfg.chats == [ChatConfig("signal", "Alice", "alice")]
 
 
@@ -35,6 +37,7 @@ def test_loads_all_keys(tmp_path):
         "describe_images = false\n"
         'telegram_session = "main"\n'
         "window_days = 3\n"
+        'archive_dir = "~/data/chat-archive"\n'
     )
     cfg = load(tmp_path, head + chat() + chat("telegram", "Bob", "bob-2"))
 
@@ -42,7 +45,13 @@ def test_loads_all_keys(tmp_path):
     assert cfg.describe_images is False
     assert cfg.telegram_session == "main"
     assert cfg.window_days == 3
+    assert cfg.archive_dir == Path.home() / "data/chat-archive"
     assert [c.slug for c in cfg.chats] == ["alice", "bob-2"]
+
+
+def test_rejects_relative_archive_dir(tmp_path):
+    with pytest.raises(ConfigError, match="archive_dir must be an absolute"):
+        load(tmp_path, HEAD + 'archive_dir = "archive"\n' + chat())
 
 
 def test_rejects_relative_output_dir(tmp_path):
