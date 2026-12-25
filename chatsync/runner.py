@@ -40,8 +40,13 @@ def _describe(error: Exception, chat: ChatConfig) -> str:
     return " ".join(f"{type(error).__name__}: {error}".split())
 
 
-def _sync_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
-               signal_fetch, telegram_fetch, result: ChatResult) -> None:
+def _fetch_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
+                signal_fetch, telegram_fetch,
+                result: ChatResult) -> Callable[[], None]:
+    """Fetch and merge one chat and write its Markdown, media still pending.
+
+    Return the step that transcribes and describes its media.
+    """
     directory = chat_dir(cfg.archive_dir, chat)
     store_path = directory / "store.json"
     store = load_store(store_path, chat.platform, chat.name, chat.slug)
@@ -75,16 +80,19 @@ def _sync_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
     # The text messages are readable at once; on a first sync of a long chat
     # the transcripts can take hours, and they fill in chunk by chunk.
     save(pending=True)
-    try:
-        result.transcribed = process_media(
-            store.messages, directory, cfg.transcription, cfg.describe_images,
-            on_progress=lambda: save(pending=True))
-    except Exception as e:
-        # The messages are worth keeping; media is retried on the next run.
-        result.error = "; ".join(
-            filter(None, (result.error, _describe(e, chat))))
 
-    save(pending=False)
+    def media() -> None:
+        try:
+            result.transcribed = process_media(
+                store.messages, directory, cfg.transcription,
+                cfg.describe_images, on_progress=lambda: save(pending=True))
+        except Exception as e:
+            # The messages are worth keeping; media is retried on the next run.
+            result.error = "; ".join(
+                filter(None, (result.error, _describe(e, chat))))
+        save(pending=False)
+
+    return media
 
 
 def run_sync(
@@ -96,14 +104,23 @@ def run_sync(
 ) -> list[ChatResult]:
     """Sync all chats. A failure is recorded and the next chat continues.
 
+    First the messages of every chat, then their media: the text of the
+    last chat should not wait hours for the transcripts of the first.
     now is timezone-aware. The fetchers get None for the full history.
     """
-    results = []
+    results, media_steps = [], []
     for chat in cfg.chats:
         result = ChatResult(chat.slug)
         try:
-            _sync_chat(cfg, chat, now, signal_fetch, telegram_fetch, result)
+            media_steps.append((chat, result, _fetch_chat(
+                cfg, chat, now, signal_fetch, telegram_fetch, result)))
         except Exception as e:
             result.error = _describe(e, chat)
         results.append(result)
+    for chat, result, media in media_steps:
+        try:
+            media()
+        except Exception as e:
+            result.error = "; ".join(
+                filter(None, (result.error, _describe(e, chat))))
     return results
