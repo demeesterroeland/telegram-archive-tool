@@ -49,7 +49,9 @@ def _media(media: dict, pending: bool) -> tuple[str, str]:
         transcript = ("Transcript: pending (not transcribed yet)" if pending
                       else "Transcript: not available")
         words = media.get("transcription")
-        if words is not None:
+        if media.get("no_sound"):
+            transcript = "Transcript: none (the video has no sound)"
+        elif words is not None:
             said = f'"{_escape(words)}"' if words else "(no speech detected)"
             transcript = (
                 "Transcript (automatic, Whisper "

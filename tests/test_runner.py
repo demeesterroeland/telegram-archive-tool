@@ -249,6 +249,29 @@ def test_other_chats_take_in_remote_transcripts_during_the_media_work(
     assert saved.count("alice") == 3 and saved.count("bob") == 2
 
 
+def test_finished_chat_is_not_marked_pending_again(tmp_path, monkeypatch):
+    cfg = _config(tmp_path, BOB, ALICE)
+    pending_saves = []
+
+    def process(messages, chat_dir, transcription, describe, on_progress=None,
+                before_chunk=None):
+        before_chunk()
+
+    monkeypatch.setattr(runner, "process_media", process)
+    monkeypatch.setattr(runner, "apply_cached", lambda messages, chat_dir: 1)
+    real_write = runner.write_chat
+    monkeypatch.setattr(
+        runner, "write_chat",
+        lambda store, title, now, d, out, pending=False: (
+            pending_saves.append((store.slug, pending)),
+            real_write(store, title, now, d, out, pending)))
+
+    runner.run_sync(cfg, DAY0, _signal, _telegram)
+
+    # bob's media work is over when alice's refresh writes bob again.
+    assert pending_saves[-2:] == [("bob", False), ("alice", False)]
+
+
 def test_media_failure_still_keeps_messages(tmp_path, monkeypatch):
     cfg = _config(tmp_path, BOB)
     monkeypatch.setattr(runner, "process_media",

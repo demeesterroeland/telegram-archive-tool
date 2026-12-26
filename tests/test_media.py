@@ -348,3 +348,26 @@ def test_before_chunk_runs_before_every_chunk(tmp_path, calls):
                   before_chunk=lambda: seen.append(len(calls["transcribe"])))
 
     assert seen == [0, 2, 4]
+
+
+def test_video_without_sound_is_settled_without_whisper(tmp_path, calls, monkeypatch):
+    import chatsync.media
+
+    monkeypatch.setattr(chatsync.media, "_has_sound",
+                        lambda media: media["filename"] != "gif.mp4")
+    messages = [msg("k1", media("gif.mp4", kind="video")),
+                msg("k2", media("v.ogg"))]
+
+    assert process_media(messages, tmp_path, "large-v3-turbo", False) == 1
+
+    assert calls["transcribe"] == ["v.ogg"]
+    assert messages[0].media["transcription"] == ""
+    assert messages[0].media["no_sound"] is True
+    cache = json.loads((tmp_path / "transcriptions.json").read_text())
+    assert cache["gif.mp4"] == ""  # so a helper machine skips it too
+
+
+def test_has_sound_is_assumed_when_ffprobe_cannot_tell(tmp_path):
+    from chatsync.media import _has_sound
+
+    assert _has_sound({"path": str(tmp_path / "missing.mp4")}) is True
