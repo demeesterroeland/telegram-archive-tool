@@ -221,3 +221,12 @@ def test_write_chat_passes_pending(tmp_path):
 
     assert "Transcript: pending" in out.read_text(encoding="utf-8")
     assert not out.with_name("alice.md.tmp").exists()
+
+
+def test_render_video_without_sound(tmp_path):
+    clip = tmp_path / "gif.mp4"
+    silent = msg("", 10, media={
+        "type": "video", "path": str(clip), "filename": "gif.mp4",
+        "transcription": "", "no_sound": True})
+    assert body(tmp_path, silent).endswith(
+        "> Transcript: none (the video has no sound)\n")

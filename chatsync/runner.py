@@ -84,7 +84,10 @@ def _fetch_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
     # the transcripts can take hours, and they fill in chunk by chunk.
     save(pending=True)
 
+    finished = False
+
     def media(before_chunk: Optional[Callable[[], None]] = None) -> None:
+        nonlocal finished
         try:
             result.transcribed = process_media(
                 store.messages, directory, cfg.transcription,
@@ -94,11 +97,13 @@ def _fetch_chat(cfg: SyncConfig, chat: ChatConfig, now: datetime,
             # The messages are worth keeping; media is retried on the next run.
             result.error = "; ".join(
                 filter(None, (result.error, _describe(e, chat))))
+        finished = True
         save(pending=False)
 
     def refresh() -> None:
         if apply_cached(store.messages, directory):
-            save(pending=True)
+            # A chat whose media work is over has nothing pending any more.
+            save(pending=not finished)
 
     return media, refresh
 

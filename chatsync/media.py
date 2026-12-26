@@ -11,7 +11,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Callable, Optional
 
-from .remote import merge_inbox, recorded_models
+from .remote import _read_json, _write_json, merge_inbox, recorded_models
 from .store import Message
 
 # Files per model call: after each chunk the caller can show the results so
@@ -132,6 +132,44 @@ def apply_cached(messages: list[Message], chat_dir: Path) -> int:
     return _fill_from_cache(audio, Path(chat_dir))[1]
 
 
+def _has_sound(media: dict) -> bool:
+    """False only when ffprobe finds no audio stream in a video.
+
+    Telegram keeps GIF-like animations as silent videos; Whisper cannot
+    read those, and trying again on every run would never succeed.
+    """
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a",
+             "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+             str(_REPO_ROOT / media["path"])],
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return True  # cannot tell: let Whisper try
+    return result.returncode != 0 or bool(result.stdout.strip())
+
+
+def _mark_silent(audio: list[dict], chat_dir: Path) -> list[dict]:
+    """Settle videos without sound; return the media that still need Whisper.
+
+    The empty transcript also goes into the cache, so a helper machine
+    does not pick these files either.
+    """
+    silent = [m for m in audio if m["type"] == "video" and not _has_sound(m)]
+    if not silent:
+        return audio
+    cache_path = chat_dir / "transcriptions.json"
+    cache = _read_json(cache_path, {})
+    for media in silent:
+        media["transcription"] = ""
+        media["no_sound"] = True
+        cache.setdefault(media["filename"], "")
+    _write_json(cache_path, cache)
+    return [m for m in audio if not m.get("no_sound")]
+
+
 def _on_disk(media: dict) -> bool:
     return (_REPO_ROOT / media["path"]).exists()
 
@@ -178,7 +216,7 @@ def process_media(messages: list[Message], chat_dir: Path, transcription: str,
     chat_dir = Path(chat_dir)
     chat_dir.mkdir(parents=True, exist_ok=True)
     new = 0
-    remaining = audio
+    remaining = _mark_silent(audio, chat_dir)
     while True:
         # Another machine may have done notes far ahead in the list: show
         # those now rather than when this loop reaches them.
