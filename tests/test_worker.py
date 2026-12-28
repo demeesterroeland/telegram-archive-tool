@@ -37,7 +37,7 @@ class FakeEngine:
 
 
 def test_video_without_sound_is_sent_as_no_speech(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "load_audio", lambda path: np.zeros(0, np.float32))
+    monkeypatch.setattr(worker, "load_audio", lambda path, *_: np.zeros(0, np.float32))
     gateway = FakeGateway(["telegram/a/v.mp4"])
     assert worker.work_one(gateway, FakeEngine(), tmp_path)
     assert (("put", "telegram/a/v.mp4", "fake"), b"") in gateway.calls
@@ -45,7 +45,7 @@ def test_video_without_sound_is_sent_as_no_speech(tmp_path, monkeypatch):
 
 
 def test_failing_note_is_skipped_and_kept_claimed(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "load_audio", lambda path: np.ones(16000, np.float32))
+    monkeypatch.setattr(worker, "load_audio", lambda path, *_: np.ones(16000, np.float32))
     gateway = FakeGateway(["telegram/a/bad.ogg"])
     assert worker.work_one(gateway, FakeEngine(fail=True), tmp_path)
     assert [c[0][0] for c in gateway.calls] == ["next", "get"]
@@ -53,7 +53,7 @@ def test_failing_note_is_skipped_and_kept_claimed(tmp_path, monkeypatch):
 
 
 def test_gateway_failure_releases_the_note(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "load_audio", lambda path: np.ones(16000, np.float32))
+    monkeypatch.setattr(worker, "load_audio", lambda path, *_: np.ones(16000, np.float32))
     gateway = FakeGateway(["telegram/a/n.ogg"])
     original = gateway.run
 
@@ -76,3 +76,21 @@ def test_load_audio_without_sound_track(tmp_path):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
                     "color=c=black:s=64x64:d=1", "-an", str(video)], check=True)
     assert len(worker.load_audio(video)) == 0
+
+
+def test_faster_settings_match_the_sync():
+    from chatsync import fasterwhisper
+
+    assert worker.FASTER_OPTIONS == fasterwhisper.OPTIONS
+    assert worker.AUDIO_FILTER == fasterwhisper.AUDIO_FILTER
+    assert worker.MIN_SPEECH_SECONDS == fasterwhisper.MIN_SPEECH_SECONDS
+
+
+def test_engine_audio_filter_reaches_ffmpeg(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(worker, "load_audio",
+                        lambda path, audio_filter="": seen.append(audio_filter) or np.zeros(0, np.float32))
+    engine = FakeEngine()
+    engine.audio_filter = "loudnorm=I=-20"
+    worker.work_one(FakeGateway(["telegram/a/n.ogg"]), engine, tmp_path)
+    assert seen == ["loudnorm=I=-20"]

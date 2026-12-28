@@ -42,11 +42,47 @@ def _cached_filenames(chat_dir: Path) -> set[str]:
         return set()
 
 
+def _transcribe_faster(pending: list[dict], chat_dir: Path) -> int:
+    """Transcribe with faster-whisper, the language detected per file."""
+    import common
+
+    from . import fasterwhisper
+
+    merge_inbox(chat_dir)
+    models = recorded_models(chat_dir)
+    cache_path = chat_dir / "transcriptions.json"
+    new = 0
+    for media in pending:
+        cache = _read_json(cache_path, {})
+        if media["filename"] in cache:
+            media["transcription"] = cache[media["filename"]]
+            media.setdefault("transcription_model",
+                             models.get(media["filename"], "unknown"))
+        else:
+            try:
+                text = fasterwhisper.transcribe(_REPO_ROOT / media["path"])
+            except Exception as e:
+                # Left without a transcript: the next run tries again.
+                print(f"  transcription failed: {type(e).__name__}")
+                continue
+            media["transcription"] = text
+            media["transcription_model"] = fasterwhisper.LABEL
+            cache[media["filename"]] = text
+            _write_json(cache_path, cache)
+            new += 1
+        duration = common.get_audio_duration(media["path"])
+        if duration:
+            media["duration"] = duration
+    return new
+
+
 def _transcribe(pending: list[dict], chat_dir: Path, transcription: str) -> int:
     import common
 
     key = method_key_for(transcription)
     method = common.TRANSCRIPTION_METHODS[key]
+    if method["type"] == "faster":
+        return _transcribe_faster(pending, chat_dir)
     if method["type"] == "api":
         # common would prompt for a missing key, and a sync runs unattended.
         variable = f"{method['provider'].upper()}_API_KEY"

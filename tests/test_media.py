@@ -371,3 +371,42 @@ def test_has_sound_is_assumed_when_ffprobe_cannot_tell(tmp_path):
     from chatsync.media import _has_sound
 
     assert _has_sound({"path": str(tmp_path / "missing.mp4")}) is True
+
+
+def test_large_v3_uses_faster_whisper_per_file(tmp_path, calls, monkeypatch):
+    from chatsync import fasterwhisper
+
+    done = []
+
+    def transcribe(path):
+        done.append(path.name)
+        if "broken" in path.name:
+            raise RuntimeError("ffmpeg exit 1")
+        return f"text of {path.name}"
+
+    monkeypatch.setattr(fasterwhisper, "transcribe", transcribe)
+    messages = [msg("k1", media("a.ogg")), msg("k2", media("broken.ogg")),
+                msg("k3", media("b.ogg"))]
+
+    assert process_media(messages, tmp_path, "large-v3", False) == 2
+
+    assert done == ["a.ogg", "broken.ogg", "b.ogg"]
+    assert calls["transcribe"] == []  # common's batch path is not used
+    assert [m.media.get("transcription") for m in messages] == [
+        "text of a.ogg", None, "text of b.ogg"]
+    assert messages[0].media["transcription_model"] == fasterwhisper.LABEL
+    assert "transcription_model" not in messages[1].media
+    cache = json.loads((tmp_path / "transcriptions.json").read_text())
+    assert cache == {"a.ogg": "text of a.ogg", "b.ogg": "text of b.ogg"}
+
+
+def test_large_v3_takes_a_helper_result_without_running(tmp_path, calls, monkeypatch):
+    from chatsync import fasterwhisper
+
+    monkeypatch.setattr(fasterwhisper, "transcribe",
+                        lambda path: pytest.fail("should not run"))
+    (tmp_path / "transcriptions.json").write_text(json.dumps({"a.ogg": "hi"}))
+    messages = [msg("k1", media("a.ogg"))]
+
+    assert process_media(messages, tmp_path, "large-v3", False) == 0
+    assert messages[0].media["transcription"] == "hi"

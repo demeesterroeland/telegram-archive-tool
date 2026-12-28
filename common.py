@@ -29,6 +29,8 @@ TRANSCRIPTION_METHODS = {
     "8": {"name": "claude-sonnet", "type": "api",   "speed": "Medium",           "quality": "Excellent", "provider": "openrouter"},
     "9": {"name": "claude-opus",   "type": "api",   "speed": "Slower",           "quality": "Best",      "provider": "openrouter"},
     "10": {"name": "large-v3-turbo", "type": "local", "speed": "Fast",            "quality": "Best"},
+    # Sync only (chatsync.fasterwhisper): faster-whisper, language per file.
+    "11": {"name": "large-v3",       "type": "faster", "speed": "Slow",           "quality": "Best"},
 }
 
 DEFAULT_METHOD = "3"

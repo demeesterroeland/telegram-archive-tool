@@ -10,8 +10,8 @@ PLATFORMS = ("signal", "telegram")
 SLUG_RE = re.compile(r"[a-z0-9-]+")
 # The keys and names of common.TRANSCRIPTION_METHODS. Listed here because
 # importing common loads torch; a test keeps the two in step.
-TRANSCRIPTION_VALUES = {str(n) for n in range(1, 11)} | {
-    "tiny", "base", "small", "medium", "large", "large-v3-turbo",
+TRANSCRIPTION_VALUES = {str(n) for n in range(1, 12)} | {
+    "tiny", "base", "small", "medium", "large", "large-v3-turbo", "large-v3",
     "gemini-flash", "gemini-pro", "claude-sonnet", "claude-opus",
 }
 
