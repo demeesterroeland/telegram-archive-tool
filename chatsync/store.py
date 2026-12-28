@@ -4,11 +4,14 @@ import json
 import os
 import re
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal, Optional
 
 MEDIA_FAILED_NOTE = "[media download failed]"
+# How far apart two copies of one message may be dated. Relinking Signal
+# Desktop re-dates the messages you sent by about a second.
+REKEY_TOLERANCE = timedelta(seconds=5)
 # Lines the adapters append to a text to say what is not in the archive.
 _ARCHIVE_NOTE = re.compile(
     r"\[(?:media download failed|(?:\d+ )?attachments? could not be exported"
@@ -96,13 +99,16 @@ def _mark_deleted(message: Message, now: datetime) -> None:
 
 def merge(store: ChatStore, fetched: list[Message], window_start: datetime,
           now: datetime) -> MergeResult:
-    """Merge fetched messages into the store. Nothing is ever removed.
+    """Merge fetched messages into the store.
 
     A stored message inside the window that was not fetched is marked deleted,
-    unless nothing at all was fetched: that points to a failed fetch.
+    unless nothing at all was fetched: that points to a failed fetch. Nothing
+    is removed, except a deleted copy that came back under another key (see
+    _drop_rekeyed): that was never deleted.
     """
     result = MergeResult(0, 0, 0, skipped_deletion_check=not fetched)
     stored = {m.key: m for m in store.messages}
+    stored_before = set(stored)
 
     for new in fetched:
         old = stored.get(new.key)
@@ -149,5 +155,49 @@ def merge(store: ChatStore, fetched: list[Message], window_start: datetime,
                 _mark_deleted(message, now)
                 result.deleted += 1
 
+    added = {m.key for m in fetched if m.key not in stored_before}
+    for old, new in _drop_rekeyed(store):
+        if old.status_noticed == now:
+            result.deleted -= 1
+        if new.key in added:
+            result.added -= 1
+
     store.messages.sort(key=lambda m: (m.date, m.key))
     return result
+
+
+def _drop_rekeyed(store: ChatStore) -> list[tuple[Message, Message]]:
+    """Drop deleted messages that only came back under another key.
+
+    The date is part of a Signal key, and relinking Signal Desktop re-dates
+    the messages you sent: the old copy then looks deleted. A deleted message
+    with an active twin (same sender and text, dated apart but within
+    REKEY_TOLERANCE) is such an old copy. Two keys with the same date are two
+    messages, such as the attachments of one message. Its edits and media fields move to the
+    twin. A tombstone without text or media has nothing to compare: it stays.
+    Return the (old, twin) pairs.
+    """
+    twins: dict[tuple[str, str], list[Message]] = {}
+    for message in store.messages:
+        if message.status == "active":
+            twins.setdefault((message.sender, _without_notes(message.text)),
+                             []).append(message)
+    pairs, claimed = [], set()
+    for old in store.messages:
+        if old.status != "deleted" or not (old.text or old.media):
+            continue
+        for new in twins.get((old.sender, _without_notes(old.text)), []):
+            if (new.key != old.key and new.key not in claimed
+                    and bool(new.media) == bool(old.media)
+                    and new.date != old.date
+                    and abs(new.date - old.date) <= REKEY_TOLERANCE):
+                claimed.add(new.key)
+                new.edits = old.edits + new.edits
+                if old.media:
+                    new.media = {**old.media, **new.media}
+                pairs.append((old, new))
+                break
+    if pairs:
+        gone = {id(old) for old, _ in pairs}
+        store.messages[:] = [m for m in store.messages if id(m) not in gone]
+    return pairs

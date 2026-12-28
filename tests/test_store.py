@@ -189,3 +189,63 @@ def test_merge_replaced_media_and_text_is_one_edit(tmp_path):
     assert result.edited == 1
     save_store(s, tmp_path / "store.json")
     assert load_store(tmp_path / "store.json", "signal", "Alice", "alice") == s
+
+
+def sent(key, at, text="hi", **kwargs):
+    return Message(key, at, "Me", text, **kwargs)
+
+
+def test_merge_drops_a_copy_that_came_back_under_another_key():
+    # Relinking Signal Desktop re-dates sent messages by about a second.
+    at = NOW - timedelta(days=1)
+    s = store(sent("old", at, edits=[{"text": "h", "noticed": "x"}]))
+    result = merge(s, [sent("new", at + timedelta(seconds=1.2))], WINDOW, NOW)
+    assert [(m.key, m.status) for m in s.messages] == [("new", "active")]
+    assert s.messages[0].edits == [{"text": "h", "noticed": "x"}]
+    assert (result.added, result.deleted) == (0, 0)
+
+
+def test_merge_cleans_up_a_copy_marked_deleted_earlier():
+    at = NOW - timedelta(days=1)
+    s = store(sent("old", at, status="deleted", status_noticed=WINDOW),
+              sent("new", at + timedelta(seconds=1)))
+    result = merge(s, [sent("new", at + timedelta(seconds=1))], WINDOW, NOW)
+    assert [m.key for m in s.messages] == ["new"]
+    assert (result.added, result.deleted) == (0, 0)
+
+
+def test_merge_keeps_the_transcript_of_a_rekeyed_voice_note():
+    at = NOW - timedelta(days=1)
+    s = store(sent("old", at, text="", media={"filename": "a.ogg",
+                                              "transcript": "hallo"}))
+    merge(s, [sent("new", at + timedelta(seconds=1), text="",
+                   media={"filename": "b.ogg"})], WINDOW, NOW)
+    assert [m.key for m in s.messages] == ["new"]
+    assert s.messages[0].media == {"filename": "b.ogg", "transcript": "hallo"}
+
+
+def test_merge_keeps_a_real_deletion_next_to_other_messages():
+    at = NOW - timedelta(days=1)
+    other_text = sent("new", at + timedelta(seconds=1), text="other")
+    later = sent("later", at + timedelta(seconds=30))
+    s = store(sent("old", at), later)
+    result = merge(s, [other_text, sent("later", later.date)], WINDOW, NOW)
+    assert {m.key: m.status for m in s.messages} == {
+        "old": "deleted", "new": "active", "later": "active"}
+    assert result.deleted == 1
+
+
+def test_merge_keeps_an_empty_tombstone():
+    at = NOW - timedelta(days=1)
+    s = store(sent("old", at, text="", status="deleted", status_noticed=WINDOW),
+              sent("new", at + timedelta(seconds=1), text=""))
+    merge(s, [sent("new", at + timedelta(seconds=1), text="")], WINDOW, NOW)
+    assert [m.key for m in s.messages] == ["old", "new"]
+
+
+def test_merge_pairs_each_twin_with_one_old_copy():
+    at = NOW - timedelta(days=1)
+    s = store(sent("old1", at), sent("old2", at + timedelta(seconds=2)))
+    merge(s, [sent("new1", at + timedelta(seconds=1))], WINDOW, NOW)
+    assert {m.key: m.status for m in s.messages} == {
+        "old2": "deleted", "new1": "active"}
