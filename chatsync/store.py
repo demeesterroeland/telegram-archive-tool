@@ -92,6 +92,17 @@ def _without_notes(text: str) -> str:
     return "\n".join(lines)
 
 
+# The line the Signal adapter appends for reactions, which can come later.
+_REACTIONS = re.compile(r"\([^()\n]+: [^()\n]+\)")
+
+
+def _twin_text(text: str) -> str:
+    """Return text without archive notes and a reactions line at its end."""
+    text = _without_notes(text)
+    head, _, last = text.rpartition("\n")
+    return head if _REACTIONS.fullmatch(last) else text
+
+
 def _mark_deleted(message: Message, now: datetime) -> None:
     message.status = "deleted"
     message.status_noticed = now
@@ -171,22 +182,25 @@ def _drop_rekeyed(store: ChatStore) -> list[tuple[Message, Message]]:
 
     The date is part of a Signal key, and relinking Signal Desktop re-dates
     the messages you sent: the old copy then looks deleted. A deleted message
-    with an active twin (same sender and text, dated apart but within
-    REKEY_TOLERANCE) is such an old copy. Two keys with the same date are two
-    messages, such as the attachments of one message. Its edits and media fields move to the
-    twin. A tombstone without text or media has nothing to compare: it stays.
-    Return the (old, twin) pairs.
+    is such an old copy when an active twin has the same sender and text
+    (apart from a reactions line that may have come since) and is dated
+    apart, but within REKEY_TOLERANCE. Two keys with the same date are two
+    messages, such as the attachments of one message.
+
+    The old copy's edits and media fields move to its twin. A tombstone
+    without text or media has nothing to compare: it stays. Return the
+    (old, twin) pairs.
     """
     twins: dict[tuple[str, str], list[Message]] = {}
     for message in store.messages:
         if message.status == "active":
-            twins.setdefault((message.sender, _without_notes(message.text)),
+            twins.setdefault((message.sender, _twin_text(message.text)),
                              []).append(message)
     pairs, claimed = [], set()
     for old in store.messages:
         if old.status != "deleted" or not (old.text or old.media):
             continue
-        for new in twins.get((old.sender, _without_notes(old.text)), []):
+        for new in twins.get((old.sender, _twin_text(old.text)), []):
             if (new.key != old.key and new.key not in claimed
                     and bool(new.media) == bool(old.media)
                     and new.date != old.date

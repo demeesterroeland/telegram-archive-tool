@@ -249,3 +249,11 @@ def test_merge_pairs_each_twin_with_one_old_copy():
     merge(s, [sent("new1", at + timedelta(seconds=1))], WINDOW, NOW)
     assert {m.key: m.status for m in s.messages} == {
         "old2": "deleted", "new1": "active"}
+
+
+def test_merge_matches_a_twin_that_got_a_reaction_since():
+    at = NOW - timedelta(days=1)
+    s = store(sent("old", at, text="see you"))
+    merge(s, [sent("new", at + timedelta(seconds=1),
+                   text="see you\n(Alice: \U0001F44D)")], WINDOW, NOW)
+    assert [m.key for m in s.messages] == ["new"]
