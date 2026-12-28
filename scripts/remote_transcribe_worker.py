@@ -23,6 +23,19 @@ from pathlib import Path
 SAMPLE_RATE = 16000
 # Shortest audio worth running a model on; less counts as no speech.
 MIN_SAMPLES = SAMPLE_RATE // 10
+# The faster-whisper settings of chatsync/fasterwhisper.py, copied because
+# this script runs alone on the helper machine; a test keeps them in step.
+AUDIO_FILTER = "loudnorm=I=-20"
+MIN_SPEECH_SECONDS = 1.0
+FASTER_OPTIONS = {
+    "beam_size": 5,
+    "vad_filter": True,
+    "vad_parameters": {"threshold": 0.35, "min_silence_duration_ms": 1000},
+    "condition_on_previous_text": False,
+    "initial_prompt": ("Hey, goeiemorgen. Ik wou even checken. "
+                       "Anyway, enjoy your day. Ciao, a dopo!"),
+    "temperature": [0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
+}
 
 
 class NoteError(Exception):
@@ -42,13 +55,14 @@ def ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def load_audio(path: Path):
+def load_audio(path: Path, audio_filter: str = ""):
     """Decode to 16 kHz mono float32, as Whisper expects."""
     import numpy as np
 
+    filters = ["-af", audio_filter] if audio_filter else []
     result = subprocess.run(
         [ffmpeg_exe(), "-nostdin", "-loglevel", "error", "-i", str(path),
-         "-f", "s16le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-"],
+         *filters, "-f", "s16le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-"],
         capture_output=True)
     if result.returncode != 0:
         if b"does not contain any stream" in result.stderr:
@@ -59,6 +73,8 @@ def load_audio(path: Path):
 
 
 class OpenAIWhisper:
+    audio_filter = ""
+
     def __init__(self, model: str, threads: int):
         import torch
         import whisper
@@ -75,18 +91,26 @@ class OpenAIWhisper:
 
 
 class FasterWhisper:
+    """The language is detected per note: chats mix languages."""
+
+    audio_filter = AUDIO_FILTER
+
     def __init__(self, model: str, threads: int, compute_type: str):
         from faster_whisper import WhisperModel
 
         self.model = WhisperModel(model, device="cpu", compute_type=compute_type,
                                   cpu_threads=threads)
-        self.label = f"faster-whisper {model} {compute_type}"
+        self.label = f"faster-whisper {model} {compute_type} (language per file)"
 
     def transcribe(self, audio) -> str:
         if len(audio) < MIN_SAMPLES:
             return ""
-        segments, _ = self.model.transcribe(audio)
-        return "".join(s.text for s in segments).strip()
+        segments, info = self.model.transcribe(audio, language=None,
+                                               **FASTER_OPTIONS)
+        segments = list(segments)
+        if info.duration_after_vad < MIN_SPEECH_SECONDS:
+            return ""  # near-silence: Whisper would make up text
+        return " ".join(s.text.strip() for s in segments).strip()
 
 
 class Gateway:
@@ -116,7 +140,7 @@ def work_one(gateway: Gateway, engine, scratch: Path) -> bool:
         with open(path, "wb") as f:
             gateway.run("get", note_id, out=f)
         try:
-            text = engine.transcribe(load_audio(path))
+            text = engine.transcribe(load_audio(path, getattr(engine, "audio_filter", "")))
         except Exception as e:
             # Keep the claim: the gateway gives this note to no one for a
             # while, so the next call gets another note instead of this one.
