@@ -148,15 +148,24 @@ _WA_LINE_RE = _re.compile(
     _re.IGNORECASE,
 )
 
-# System messages (no sender): join/left/missed call/etc.
-_WA_SYSTEM_RE = _re.compile(
+# Any line that starts a new entry: the timestamp, then ' - '.
+_WA_PREFIX_RE = _re.compile(
     r"^\[?"
-    r"(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})[,\s]"
+    r"(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})[,\s]+"
     r"(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AP]M)?)"
-    r"\]?\s[-–]\s"
-    r"(?!.+?:\s)",  # no 'Sender: ' after dash
+    r"\]?\s*[-–]\s*"
+    r"(.*)",
     _re.IGNORECASE,
 )
+
+# What a 'sender' looks like when the line is really a system notice that
+# happens to hold a colon, e.g. 'Wim changed the group description: "..."'.
+_WA_SYSTEM_SENDER_RE = _re.compile(
+    r"\b(?:added|removed|left|joined|changed|created|deleted|pinned|turned|"
+    r"security code|disappearing|end-to-end|encrypted)\b",
+    _re.IGNORECASE,
+)
+
 
 # Attachment filename as exported: '<attached: filename>'
 _WA_ATTACH_RE = _re.compile(r"<attached:\s*(.+?)\s*>", _re.IGNORECASE)
@@ -164,7 +173,26 @@ _WA_ATTACH_RE = _re.compile(r"<attached:\s*(.+?)\s*>", _re.IGNORECASE)
 _WA_ATTACH_OLD_RE = _re.compile(r"^(.+?)\s+\(file attached\)$", _re.IGNORECASE)
 
 
-def _parse_wa_datetime(date_str: str, time_str: str) -> Optional[datetime]:
+def _wa_day_first(lines: List[str]) -> Optional[bool]:
+    """Tell from a whole export whether dates are day/month or month/day.
+
+    True for day first, False for month first, None if no date shows it.
+    """
+    for line in lines:
+        m = _WA_PREFIX_RE.match(line)
+        if not m:
+            continue
+        a, b = (int(x) for x in _re.split(r"[/.-]", m.group(1))[:2])
+        if a > 12:
+            return True
+        if b > 12:
+            return False
+    return None
+
+
+def _parse_wa_datetime(
+    date_str: str, time_str: str, day_first: Optional[bool] = None
+) -> Optional[datetime]:
     """Parse WhatsApp date/time strings into a UTC-aware datetime."""
     date_str = date_str.strip()
     time_str = time_str.strip()
@@ -172,8 +200,12 @@ def _parse_wa_datetime(date_str: str, time_str: str) -> Optional[datetime]:
     # Normalise separator: replace dots/dashes with /
     date_str = _re.sub(r"[.-]", "/", date_str)
 
+    day_fmts = ("%d/%m/%Y", "%d/%m/%y")
+    month_fmts = ("%m/%d/%Y", "%m/%d/%y")
+    dfmts = month_fmts + day_fmts if day_first is False else day_fmts + month_fmts
+
     # Try a set of common format combinations
-    for dfmt in ("%d/%m/%Y", "%m/%d/%Y", "%d/%m/%y", "%m/%d/%y"):
+    for dfmt in dfmts:
         for tfmt in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p",
                      "%I:%M:%S%p", "%I:%M%p"):
             try:
@@ -228,58 +260,83 @@ def load_whatsapp_export(
     current_msg: Optional[Dict[str, Any]] = None
 
     with open(chat_txt, "r", encoding="utf-8") as fh:
-        for raw_line in fh:
-            line = raw_line.rstrip("\n").rstrip("\r")
+        lines = [raw.rstrip("\n").rstrip("\r") for raw in fh]
+    day_first = _wa_day_first(lines)
 
-            m = _WA_LINE_RE.match(line)
-            if m:
-                # Save previous message
+    for line in lines:
+        m = _WA_LINE_RE.match(line)
+        if m and _WA_SYSTEM_SENDER_RE.search(m.group(3)):
+            m = None
+        if not m:
+            sys_m = _WA_PREFIX_RE.match(line)
+            if sys_m:
                 if current_msg is not None:
                     messages.append(current_msg)
-
-                date_s, time_s, sender, text = m.group(1), m.group(2), m.group(3).strip(), m.group(4).strip()
-                dt = _parse_wa_datetime(date_s, time_s)
-                date_iso = dt.isoformat() if dt else f"{date_s} {time_s}"
-
-                # Assign sender IDs
-                if owner and sender == owner:
-                    sid = WA_ME_SENDER_ID
-                else:
-                    if sender not in sender_name_to_id:
-                        sender_name_to_id[sender] = next_other_id
-                        next_other_id += 1
-                    sid = sender_name_to_id[sender]
-
-                # Detect attachment
-                media: Optional[Dict[str, Any]] = None
-                attach_m = _WA_ATTACH_RE.search(text)
-                if not attach_m:
-                    attach_m = _WA_ATTACH_OLD_RE.match(text)
-                if attach_m:
-                    fname = attach_m.group(1).strip()
-                    media_path = export_dir / fname
-                    if media_path.exists():
-                        media = {
-                            "type": _wa_media_type(fname),
-                            "path": str(media_path),
-                            "filename": fname,
-                        }
-                    # Strip attachment marker from text
-                    text = _WA_ATTACH_RE.sub("", text).strip()
-                    text = _WA_ATTACH_OLD_RE.sub("", text).strip()
-
+                date_s, time_s = sys_m.group(1), sys_m.group(2)
+                dt = _parse_wa_datetime(date_s, time_s, day_first)
                 current_msg = {
                     "id": len(messages),
-                    "date": date_iso,
-                    "text": text,
-                    "sender_id": sid,
-                    "media": media,
-                    "_sender_name": sender,
+                    "date": dt.isoformat() if dt else f"{date_s} {time_s}",
+                    "text": sys_m.group(3).strip(),
+                    "sender_id": 0,
+                    "media": None,
+                    "system": True,
                 }
+                continue
+        if m:
+            # Save previous message
+            if current_msg is not None:
+                messages.append(current_msg)
+
+            date_s, time_s, sender, text = m.group(1), m.group(2), m.group(3).strip(), m.group(4).strip()
+            dt = _parse_wa_datetime(date_s, time_s, day_first)
+            date_iso = dt.isoformat() if dt else f"{date_s} {time_s}"
+
+            # Assign sender IDs
+            if owner and sender == owner:
+                sid = WA_ME_SENDER_ID
             else:
-                # Continuation line (multi-line message)
-                if current_msg is not None:
-                    current_msg["text"] += "\n" + line
+                if sender not in sender_name_to_id:
+                    sender_name_to_id[sender] = next_other_id
+                    next_other_id += 1
+                sid = sender_name_to_id[sender]
+
+            # Detect attachment
+            media: Optional[Dict[str, Any]] = None
+            attach_m = _WA_ATTACH_RE.search(text)
+            if not attach_m:
+                attach_m = _WA_ATTACH_OLD_RE.match(text)
+            if attach_m:
+                fname = attach_m.group(1).strip()
+                media_path = export_dir / fname
+                if not media_path.exists():
+                    # The export keeps spaces around a name that the
+                    # parsing strips, e.g. ' Order.pdf'.
+                    twins = [f for f in export_dir.iterdir() if f.name.strip() == fname]
+                    if twins:
+                        media_path, fname = twins[0], twins[0].name
+                if media_path.exists():
+                    media = {
+                        "type": _wa_media_type(fname),
+                        "path": str(media_path),
+                        "filename": fname,
+                    }
+                # Strip attachment marker from text
+                text = _WA_ATTACH_RE.sub("", text).strip()
+                text = _WA_ATTACH_OLD_RE.sub("", text).strip()
+
+            current_msg = {
+                "id": len(messages),
+                "date": date_iso,
+                "text": text,
+                "sender_id": sid,
+                "media": media,
+                "_sender_name": sender,
+            }
+        else:
+            # Continuation line (multi-line message)
+            if current_msg is not None:
+                current_msg["text"] += "\n" + line
 
     # Flush the last buffered message
     if current_msg is not None:

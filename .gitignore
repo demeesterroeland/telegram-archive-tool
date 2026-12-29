@@ -7,6 +7,7 @@ sessions/
 # Exported data (private content)
 exports/
 archive/
+archive
 
 # Python
 __pycache__/

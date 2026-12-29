@@ -61,7 +61,12 @@ def describe_image(image_path: str, language: Optional[str] = None) -> Optional[
         print(f"  Describing: {os.path.basename(image_path)}")
         image = Image.open(image_path).convert("RGB")
         inputs = processor(image, return_tensors="pt")
-        output = model.generate(**inputs, max_length=100)
+        # Beam search with a ban on repeated 3-grams: greedy BLIP decoding
+        # can loop ("the myth of the myth of ...").
+        output = model.generate(
+            **inputs, max_new_tokens=40, num_beams=3,
+            no_repeat_ngram_size=3, repetition_penalty=1.2,
+        )
         return processor.decode(output[0], skip_special_tokens=True)
     except Exception as e:
         print(f"  Error describing image: {e}")
@@ -601,6 +606,26 @@ def generate_html(
         .message.outgoing .timestamp {{
             text-align: right;
         }}
+        .system-message {{
+            text-align: center;
+            margin: 10px 0;
+        }}
+        .system-message span {{
+            display: inline-block;
+            max-width: 80%;
+            padding: 5px 12px;
+            border-radius: 7px;
+            background: #fff5c4;
+            color: #54656f;
+            font-size: 12.5px;
+            box-shadow: 0 1px 0.5px rgba(0,0,0,0.13);
+        }}
+        .system-message small {{
+            display: block;
+            font-size: 10.5px;
+            color: #8696a0;
+            margin-top: 2px;
+        }}
         .text {{
             white-space: pre-wrap;
             word-break: break-word;
@@ -720,6 +745,13 @@ def generate_html(
     messages_html = []
 
     for msg in reversed(messages):
+        if msg.get("system"):
+            timestamp = msg["date"].split("T")[0] if msg.get("date") else ""
+            messages_html.append(
+                f'<div class="system-message"><span>{msg["text"]}</span>'
+                f'<small>{timestamp}</small></div>'
+            )
+            continue
         sender_name = participants.get(msg["sender_id"], f"User {msg['sender_id']}")
         is_outgoing = 0 < msg["sender_id"] < 1_000_000_000
 
